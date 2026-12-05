@@ -246,7 +246,13 @@ def load_app(target: str, app_dir: str | None = None, factory: bool = False) -> 
 def configure_logging(level: str) -> None:
     root = logging.getLogger()
     if not root.handlers:
-        logging.basicConfig(format="%(levelname)s %(name)s: %(message)s")
+        # The level goes on the root logger as well as on Oxbrook's: the app's
+        # own loggers inherit from the root, and with only `oxbrook` set an
+        # app's INFO lines were dropped while Oxbrook's printed (I-163). Set
+        # only when the handler is ours: logging configured before the CLI ran
+        # is the application's, and left alone.
+        logging.basicConfig(format="%(levelname)s %(name)s: %(message)s",
+                            level=level.upper())
     logging.getLogger("oxbrook").setLevel(level.upper())
 
 

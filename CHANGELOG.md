@@ -7,6 +7,10 @@ release does not; changes that break existing code are listed under
 
 ## Unreleased
 
+- **Fixed: an application's own logs were dropped under `oxbrook run`.**
+  `--log-level` set only Oxbrook's loggers, so an app's INFO lines never
+  printed and its DEBUG lines could not be turned on. It now sets the root
+  logger too, when the command is the one configuring logging.
 - **Added: a `verify` function can take the request.** `APIKey`, `Bearer` and
   `Basic` pass the request by keyword to a `verify` that declares a `request`
   parameter, so a credential can be looked up through the worker loop's pool

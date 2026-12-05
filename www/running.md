@@ -36,7 +36,9 @@ uses.
 | `--admin-host` | `admin_host` | `host` | interface for the admin port |
 
 The command also takes `--access-log`, to log every request, and
-`--log-level`, which sets the level of Oxbrook's own loggers.
+`--log-level`, which sets the level of Oxbrook's loggers and of the root
+logger, so your application's own logging follows it (see
+[Logging](guide/logging.md)).
 
 Every option can be set in the environment instead, as `OXBROOK_` and its
 name — `OXBROOK_PORT=8080` — and `PORT` is followed where a platform sets it;

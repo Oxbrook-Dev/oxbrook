@@ -10,6 +10,13 @@ import logging
 logging.basicConfig(level=logging.INFO)
 ```
 
+Under `oxbrook run` the command does this itself, before it imports the app:
+it sends the root logger to stderr at the `--log-level` it was given
+(`info` unless told otherwise), so your own loggers print at that level
+alongside Oxbrook's. A `basicConfig()` call in your module is then a no-op;
+pass `force=True` to replace the command's handler with your own. Logging
+already configured before the command runs is left alone.
+
 ## JSON lines
 
 ```python

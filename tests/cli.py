@@ -260,6 +260,58 @@ def run_stops_gracefully(directory: Path) -> None:
                 check("GET / 200" in output, f"--access-log did not log the request:\n{output}")
 
 
+LOGS = '''
+import logging
+from oxbrook import App, Request
+log = logging.getLogger("an_app")
+app = App(openapi_url=None, docs_url=None, mcp_url=None)
+@app.get("/")
+async def root(_: Request):
+    log.debug("an app debug line")
+    log.info("an app info line")
+    log.warning("an app warning line")
+    return 1
+'''
+
+
+def serve_once(directory: Path, target: str, *flags: str) -> str:
+    """Serve one request under `oxb run` and stop it; returns what it printed."""
+    port = free_port()
+    server = subprocess.Popen(
+        [str(BIN / f"oxb{EXE}"), "run", target, "--port", str(port), "--workers", "1", *flags],
+        cwd=directory, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        creationflags=NEW_GROUP,
+    )
+    try:
+        check(wait_for(lambda: get(port) is not None, 20),
+              f"`oxb run {target}` did not serve on port {port}")
+        server.send_signal(STOP_SIGNALS[0])
+        output, _ = server.communicate(timeout=20)
+    finally:
+        if server.poll() is None:
+            server.kill()
+            output, _ = server.communicate()
+    return output
+
+
+def log_level_reaches_the_app(directory: Path) -> None:
+    """`--log-level` used to set only the `oxbrook` logger, so an app's own INFO
+    lines were dropped and its DEBUG lines could not be turned on."""
+    (directory / "logs.py").write_text(LOGS)
+    for flags, shown, hidden in [
+        ((), ("info", "warning"), ("debug",)),
+        (("--log-level", "debug"), ("debug", "info", "warning"), ()),
+        (("--log-level", "warning"), ("warning",), ("debug", "info")),
+    ]:
+        output = serve_once(directory, "logs:app", *flags)
+        for level in shown:
+            check(f"an app {level} line" in output,
+                  f"{flags or 'the default'} dropped the app's {level} line:\n{output}")
+        for level in hidden:
+            check(f"an app {level} line" not in output,
+                  f"{flags or 'the default'} printed the app's {level} line:\n{output}")
+
+
 SIGNALS_AFTER_CLIENT = '''
 import os, signal, sys, time
 from oxbrook import App, Request
@@ -364,7 +416,8 @@ def reload_follows_edits(directory: Path) -> None:
 def main() -> None:
     directory = project()
     for step in (both_commands_exist, routes_and_openapi, targets_fail_with_a_reason,
-                 run_stops_gracefully, a_test_client_leaves_signals_alone,
+                 run_stops_gracefully, log_level_reaches_the_app,
+                 a_test_client_leaves_signals_alone,
                  reload_follows_edits):
         try:
             step(directory)

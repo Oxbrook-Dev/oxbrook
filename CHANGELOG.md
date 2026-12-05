@@ -5,8 +5,24 @@ top. While the version is `0.x`, a minor release may change the API and a patch
 release does not; changes that break existing code are listed under
 **Breaking** in the release that makes them.
 
-## Unreleased
+## 0.4.0 — 2026-12-06
 
+- **Breaking: `Tickets.issue()` is a coroutine.** Write
+  `await tickets.issue(who)`; a ticket kept in Redis is written before it is
+  handed out.
+- **Breaking: topics reach agents only with `resource=True`.**
+  `app.topic(name, resource=True)` lists the topic over MCP and lets agents
+  read and follow it, under the topic's own `auth=`, which defaults to the
+  app's. Before, every topic was readable by any agent that reached `/mcp`,
+  so `App(auth=..., mcp_auth=None)` exposed topics only protected routes
+  published to. `resources/list` now shows a caller only the topics it may
+  read. An MCP request that fails inside the server answers
+  `internal error` instead of the exception's text.
+- **Breaking: worker loops start at once.** Every loop's `worker_lifespan`
+  runs at the same time instead of one after another, so eight loops each
+  opening a pool in 250 ms start in about 0.27 s instead of 2 s. On the
+  free-threaded build the hook therefore runs on several threads at once;
+  shared state it touches needs a lock. A failed startup still tears down every loop that started.
 - **Idle WebSockets use a quarter of the memory.** An open socket held a
   128 KiB read buffer from its first message on; it now holds 16 KiB, at the
   same echo throughput. An idle WebSocket costs the server about 43 KiB
@@ -37,9 +53,6 @@ release does not; changes that break existing code are listed under
   `notifications/resources/updated` from `subscriptions/listen` carries the
   message under `_meta["oxbrook/message"]`. An in-memory topic delivered the
   notification alone before, with nothing to read behind it.
-- **Breaking: `Tickets.issue()` is a coroutine.** Write
-  `await tickets.issue(who)`; a ticket kept in Redis is written before it is
-  handed out.
 - **WebSocket tickets across processes.** `Tickets(redis_url=...)` keeps
   tickets in Redis, so a socket can reach any process behind a load balancer
   and a ticket still opens only one. The principal's subject, scheme, scopes,
@@ -81,11 +94,6 @@ release does not; changes that break existing code are listed under
 - **HTTP/2 accepts 64 KiB of request headers**, up from 16 KiB. A request
   with 20 KiB of cookies was served over HTTP/1.1 and refused with `431` over
   HTTP/2. The limits on both protocols are now documented.
-- **Worker loops start at once.** Every loop's `worker_lifespan` runs at the
-  same time instead of one after another, so eight loops each opening a pool
-  in 250 ms start in about 0.27 s instead of 2 s. On the free-threaded build
-  the hook therefore runs on several threads at once; shared state it touches
-  needs a lock. A failed startup still tears down every loop that started.
 - **Precompressed static files.** `app.static(..., precompressed=True)` sends
   `app.js.br` or `app.js.gz`, where a build step wrote one beside `app.js`, to
   a client that accepts it. A variant older than its original is ignored, and
@@ -127,14 +135,6 @@ release does not; changes that break existing code are listed under
   `app.static("/docs", ...)` redirected `/docs` to `/docs/`, which then
   answered 404 instead of the directory's `index.html`. Mounts at `/` were
   not affected.
-- **Breaking: topics reach agents only with `resource=True`.**
-  `app.topic(name, resource=True)` lists the topic over MCP and lets agents
-  read and follow it, under the topic's own `auth=`, which defaults to the
-  app's. Before, every topic was readable by any agent that reached `/mcp`,
-  so `App(auth=..., mcp_auth=None)` exposed topics only protected routes
-  published to. `resources/list` now shows a caller only the topics it may
-  read. An MCP request that fails inside the server answers
-  `internal error` instead of the exception's text.
 - **Invalid statuses and headers are refused with a reason.** A status
   outside 100–599, or a header name or value HTTP cannot carry, is a `500`
   whose log names the status or header, instead of an unexplained `500` or,

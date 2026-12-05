@@ -14,6 +14,10 @@ that are easy to get wrong and impossible to notice:
 * one notification per quiet period rather than one per message, because the
   notification carries no payload and repeating it before the client has read
   changes nothing.
+
+The last group (I-156) runs against a second app with API keys: a session
+belongs to the principal that opened it, and anyone else holding its id is
+answered as if it did not exist.
 """
 import asyncio
 import json
@@ -23,6 +27,8 @@ import time
 
 import httpx
 from oxbrook import App, Request
+from oxbrook.auth import APIKey, Principal
+from oxbrook.testing import TestClient
 
 PORT = 8814
 BASE = f"http://127.0.0.1:{PORT}"
@@ -409,6 +415,116 @@ def a_listener_that_stops_reading_keeps_the_newest() -> None:
     check(kept == [7, 8, 9], f"a full listener kept {kept}")
 
 
+# ---- a session belongs to whoever opened it (I-156) -------------------------
+#
+# Every request is authenticated on its own, so a stranger with a session id
+# could never call what it may not call. What it could do, before the fix, was
+# use the session itself: take its one stream and the notifications on it,
+# and end it. Two keys name alice, so the binding is shown to be to the
+# identity and not to one credential; mallory is someone else.
+
+KEYS = {
+    APIKey.digest("alice-1"): "alice",
+    APIKey.digest("alice-2"): "alice",
+    APIKey.digest("mallory"): "mallory",
+}
+keys = APIKey(header="x-api-key", verify=lambda digest: (
+    Principal(subject=KEYS[digest]) if digest in KEYS else None))
+
+
+async def only_alice(principal, request):
+    return principal.subject == "alice"
+
+
+guarded = App(title="guarded", version="1", auth=keys)
+audit = guarded.topic("audit", resource=True, auth=keys.requires(check=only_alice))
+
+
+@guarded.post("/audit/{entry}", tool=True)
+async def record(request: Request, entry: str):
+    """Write an audit entry."""
+    await audit.emit({"entry": entry})
+    return {"recorded": entry}
+
+
+ALICE, ALICE_TOO, MALLORY = ({"x-api-key": k} for k in ("alice-1", "alice-2", "mallory"))
+
+
+def opened_by(client, url, who) -> str:
+    started = client.post(url, json={
+        "jsonrpc": "2.0", "id": 0, "method": "initialize",
+        "params": {"protocolVersion": VERSION, "capabilities": {},
+                   "clientInfo": {"name": "suite", "version": "1"}},
+    }, headers=who)
+    check(started.status_code == 200, f"initialize as {who} gave {started.status_code}")
+    return started.headers.get("mcp-session-id", "")
+
+
+def in_session(client, url, sid, who, method, params=None):
+    body = {"jsonrpc": "2.0", "id": 1, "method": method}
+    if params is not None:
+        body["params"] = params
+    return client.post(url, json=body, headers={**who, "mcp-session-id": sid})
+
+
+def a_stranger_cannot_use_a_session(client, url) -> None:
+    sid = opened_by(client, url, ALICE)
+    for method in ("ping", "tools/list", "resources/list"):
+        got = in_session(client, url, sid, MALLORY, method)
+        check(got.status_code == 404,
+              f"mallory's {method} in alice's session gave {got.status_code}")
+    check(in_session(client, url, sid, ALICE, "ping").status_code == 200,
+          "alice lost her session after mallory tried it")
+
+
+def the_same_identity_may_use_another_credential(client, url) -> None:
+    """A refreshed token, a second key: the session is the person's."""
+    sid = opened_by(client, url, ALICE)
+    got = in_session(client, url, sid, ALICE_TOO, "ping")
+    check(got.status_code == 200, f"alice's second key in her session gave {got.status_code}")
+
+
+def a_stranger_cannot_take_the_stream(client, url) -> None:
+    sid = opened_by(client, url, ALICE)
+    subscribed = in_session(client, url, sid, ALICE, "resources/subscribe",
+                            {"uri": "topic://audit"})
+    check(subscribed.status_code == 200 and "result" in subscribed.json(),
+          f"alice could not follow audit: {subscribed.text}")
+    # Streamed, so a stream that does open is not read to its (never) end.
+    with client.stream("GET", url, headers={**MALLORY, "mcp-session-id": sid}) as stolen:
+        check(stolen.status_code == 404, f"mallory opened alice's stream: {stolen.status_code}")
+
+    seen: list[dict] = []
+    ready = threading.Event()
+
+    def listen():
+        with httpx.Client(timeout=10) as own:
+            with own.stream("GET", url, headers={**ALICE, "mcp-session-id": sid}) as stream:
+                ready.set()
+                for line in stream.iter_lines():
+                    if line.startswith("data: "):
+                        seen.append(json.loads(line[6:]))
+                        return
+
+    thread = threading.Thread(target=listen, daemon=True)
+    thread.start()
+    ready.wait(5)
+    client.post(url.replace("/mcp", "/audit/one"), headers=ALICE)
+    thread.join(5)
+    check(any(m.get("method") == "notifications/resources/updated" for m in seen),
+          f"alice's own stream got {seen}")
+
+
+def a_stranger_cannot_end_a_session(client, url) -> None:
+    sid = opened_by(client, url, ALICE)
+    ended = client.delete(url, headers={**MALLORY, "mcp-session-id": sid})
+    check(ended.status_code == 404, f"mallory's DELETE of alice's session gave {ended.status_code}")
+    check(in_session(client, url, sid, ALICE, "ping").status_code == 200,
+          "alice's session was ended by mallory")
+    ended = client.delete(url, headers={**ALICE, "mcp-session-id": sid})
+    check(ended.status_code == 204, f"alice's own DELETE gave {ended.status_code}")
+
+
 def main() -> None:
     threading.Thread(target=lambda: app.run(port=PORT, workers=4), daemon=True).start()
     for _ in range(100):
@@ -457,6 +573,17 @@ def main() -> None:
 
     a_listener_that_stops_reading_keeps_the_newest()
     print("  a_listener_that_stops_reading_keeps_the_newest: ok")
+
+    with TestClient(guarded, workers=4) as server, httpx.Client(timeout=15) as client:
+        url = f"{server.base_url}/mcp"
+        for step in (
+            a_stranger_cannot_use_a_session,
+            the_same_identity_may_use_another_credential,
+            a_stranger_cannot_take_the_stream,
+            a_stranger_cannot_end_a_session,
+        ):
+            step(client, url)
+            print(f"  {step.__name__}: ok")
 
     if failures:
         print("\nfailures:")

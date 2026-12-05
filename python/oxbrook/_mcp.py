@@ -47,6 +47,7 @@ from ._middleware import Reply, merge
 from ._response import Response
 from ._schema import encode, jsonable
 from ._streams import Topic
+from .auth import principal
 
 #: Protocol revisions this server has actually been exercised against, newest
 #: first. A client asking for one of these gets it back; anything else gets
@@ -160,14 +161,35 @@ class Feed:
         self.subscription.close()
 
 
+Owner = tuple[str, str] | None
+
+
+def owner_of(request: Any) -> Owner:
+    """Who a request is, for binding a session to it: the scheme and subject of
+    the principal `/mcp`'s own `auth=` found, or None for an anonymous caller.
+
+    The scheme is part of it because subjects are only unique within one: key
+    `7` and user `7` are different callers. The credential is not, so a
+    refreshed token or a second key for the same subject keeps the session.
+    """
+    found = principal(request) if request is not None else None
+    return None if found is None else (found.scheme, found.subject)
+
+
 class Session:
-    """One client's session: a protocol version and a way to reach the client."""
+    """One client's session: a protocol version, a way to reach the client, and
+    the caller it belongs to."""
 
-    __slots__ = ("_lock", "channel", "feeds", "id", "touched", "version")
+    __slots__ = ("_lock", "channel", "feeds", "id", "owner", "touched", "version")
 
-    def __init__(self, sid: str, version: str) -> None:
+    def __init__(self, sid: str, version: str, owner: Owner = None) -> None:
         self.id = sid
         self.version = version
+        #: Every later request for this session must come from the same caller.
+        #: Each request is authenticated on its own anyway; what this protects
+        #: is the session itself — its one stream, the notifications on it,
+        #: and its lifetime — from anyone else who learns the id (I-156).
+        self.owner = owner
         self.touched = time.monotonic()
         self.channel: Topic | None = None
         self.feeds: dict[str, Feed] = {}
@@ -234,26 +256,29 @@ class Sessions:
         with self._lock:
             return len(self._by_id)
 
-    def create(self, version: str) -> "Session | None":
-        """A new session, or None when the process already holds `limit`."""
+    def create(self, version: str, owner: Owner = None) -> "Session | None":
+        """A new session for `owner`, or None when the process already holds
+        `limit`."""
         self.sweep()
         # token_urlsafe is visible ASCII throughout, which the spec requires of
         # a session id, and cryptographically secure, which it also requires.
-        session = Session(secrets.token_urlsafe(32), version)
+        session = Session(secrets.token_urlsafe(32), version, owner)
         with self._lock:
             if len(self._by_id) >= self.limit:
                 return None
             self._by_id[session.id] = session
         return session
 
-    def get(self, sid: str | None) -> "Session | None":
-        """The live session with that id, touched. None if it never existed or
-        has expired, which the caller answers with 404 either way."""
+    def get(self, sid: str | None, owner: Owner = None) -> "Session | None":
+        """The live session with that id, touched, if it belongs to `owner`.
+        None if it never existed, has expired or is someone else's, which the
+        caller answers with 404 in every case: a stranger learns nothing about
+        whether the id is live, and the session is neither touched nor closed."""
         if not sid:
             return None
         with self._lock:
             session = self._by_id.get(sid)
-            if session is None:
+            if session is None or session.owner != owner:
                 return None
             if self._expired(session):
                 del self._by_id[sid]
@@ -264,13 +289,15 @@ class Sessions:
         session.close()
         return None
 
-    def drop(self, sid: str | None) -> bool:
+    def drop(self, sid: str | None, owner: Owner = None) -> bool:
+        """End the session with that id if it belongs to `owner`."""
         if not sid:
             return False
         with self._lock:
-            session = self._by_id.pop(sid, None)
-        if session is None:
-            return False
+            session = self._by_id.get(sid)
+            if session is None or session.owner != owner:
+                return False
+            del self._by_id[sid]
         session.close()
         return True
 
@@ -902,7 +929,7 @@ class MCP:
         if not initializing:
             if not sid:
                 return self._refuse(INVALID_REQUEST, "missing MCP-Session-Id", 400)
-            session = self.sessions.get(sid)
+            session = self.sessions.get(sid, owner_of(request))
             if session is None:
                 # 404 is load-bearing: it is how a client is told to start a
                 # new session rather than retrying into a session that is gone.
@@ -912,7 +939,7 @@ class MCP:
 
         headers = {}
         if initializing and reply is not None and "result" in reply:
-            fresh = self.sessions.create(reply["result"]["protocolVersion"])
+            fresh = self.sessions.create(reply["result"]["protocolVersion"], owner_of(request))
             if fresh is None:
                 logger.warning("mcp session refused", extra={"live": len(self.sessions)})
                 return self._refuse(INTERNAL_ERROR, "too many sessions", 503)
@@ -941,7 +968,7 @@ class MCP:
         sid = request.header(SESSION_HEADER)
         if not sid:
             return self._refuse(INVALID_REQUEST, "missing MCP-Session-Id", 400)
-        session = self.sessions.get(sid)
+        session = self.sessions.get(sid, owner_of(request))
         if session is None:
             return self._refuse(INVALID_REQUEST, "unknown or expired session", 404)
 
@@ -973,6 +1000,6 @@ class MCP:
         sid = request.header(SESSION_HEADER)
         if not sid:
             return self._refuse(INVALID_REQUEST, "missing MCP-Session-Id", 400)
-        if not self.sessions.drop(sid):
+        if not self.sessions.drop(sid, owner_of(request)):
             return self._refuse(INVALID_REQUEST, "unknown or expired session", 404)
         return Response(b"", status=204, content_type="application/json")

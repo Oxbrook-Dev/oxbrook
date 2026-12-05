@@ -5,6 +5,17 @@ top. While the version is `0.x`, a minor release may change the API and a patch
 release does not; changes that break existing code are listed under
 **Breaking** in the release that makes them.
 
+## Unreleased
+
+- **Fixed (security): an agent session could be used by another caller.** On
+  the handshake wire, anyone holding a session's id could open its stream and
+  receive the notifications of the topics its owner followed, and could end
+  the session. Each request was still authenticated on its own, so no tool or
+  resource the second caller was refused became callable. A session now
+  belongs to the principal that opened it, and a request under any other
+  principal is answered `404`, as for an unknown session. A client that
+  changes identity mid-session starts a new one.
+
 ## 0.4.0 — 2026-12-06
 
 - **Breaking: `Tickets.issue()` is a coroutine.** Write

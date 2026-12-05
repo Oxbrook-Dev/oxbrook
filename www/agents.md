@@ -182,6 +182,15 @@ sends on, and a `DELETE` ends the session. A missing session id is `400` and an
 unknown or expired one is `404`, which is how a client is told to start a new
 session rather than retry into one that is gone.
 
+A session belongs to the caller that opened it: the scheme and subject of the
+principal `/mcp`'s `auth=` found, or no one for an anonymous caller. A request,
+stream or `DELETE` that carries the session's id under any other principal is
+answered `404`, exactly as for an unknown id, so an id cannot be probed. Every
+request is authenticated on its own as well; what the binding protects is the
+session itself — its stream, the notifications on it and its lifetime — from
+anyone else who learns the id. The same subject with a refreshed token or
+another of its own keys keeps the session.
+
 Sessions expire after five minutes of silence and are capped per process; a
 session holding an open stream is never idle. Event ids are not attached, so no
 client attempts to resume a broken stream — resumption would need a per-stream

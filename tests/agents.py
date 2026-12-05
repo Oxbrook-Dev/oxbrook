@@ -20,7 +20,9 @@ belongs to the principal that opened it, and anyone else holding its id is
 answered as if it did not exist.
 """
 import asyncio
+import gc
 import json
+import logging
 import sys
 import threading
 import time
@@ -450,6 +452,19 @@ async def record(request: Request, entry: str):
 ALICE, ALICE_TOO, MALLORY = ({"x-api-key": k} for k in ("alice-1", "alice-2", "mallory"))
 
 
+class Destroyed(logging.Handler):
+    """asyncio's report of a task garbage-collected while still pending: what a
+    loop closed under a waiting task leaves behind."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.seen: list[str] = []
+
+    def emit(self, record) -> None:
+        if "destroyed but it is pending" in record.getMessage():
+            self.seen.append(record.getMessage().splitlines()[0])
+
+
 def opened_by(client, url, who) -> str:
     started = client.post(url, json={
         "jsonrpc": "2.0", "id": 0, "method": "initialize",
@@ -525,6 +540,22 @@ def a_stranger_cannot_end_a_session(client, url) -> None:
     check(ended.status_code == 204, f"alice's own DELETE gave {ended.status_code}")
 
 
+def stopping_ends_followed_topics(destroyed: Destroyed) -> None:
+    """A server stopped while an agent follows a topic ends the task that feeds
+    it, on its own loop, before that loop closes (I-168). Before, sessions
+    were closed after the loops, and the waiting task was destroyed pending
+    on nearly every stop. Three stops, so one lucky ordering cannot pass it."""
+    for _ in range(3):
+        with TestClient(guarded, workers=4) as server, httpx.Client(timeout=10) as client:
+            url = f"{server.base_url}/mcp"
+            sid = opened_by(client, url, ALICE)
+            followed = in_session(client, url, sid, ALICE, "resources/subscribe",
+                                  {"uri": "topic://audit"})
+            check(followed.status_code == 200, f"subscribe gave {followed.status_code}")
+        gc.collect()
+    check(not destroyed.seen, f"stopping the server destroyed pending tasks: {destroyed.seen}")
+
+
 def main() -> None:
     threading.Thread(target=lambda: app.run(port=PORT, workers=4), daemon=True).start()
     for _ in range(100):
@@ -574,6 +605,8 @@ def main() -> None:
     a_listener_that_stops_reading_keeps_the_newest()
     print("  a_listener_that_stops_reading_keeps_the_newest: ok")
 
+    destroyed = Destroyed()
+    logging.getLogger("asyncio").addHandler(destroyed)
     with TestClient(guarded, workers=4) as server, httpx.Client(timeout=15) as client:
         url = f"{server.base_url}/mcp"
         for step in (
@@ -584,6 +617,8 @@ def main() -> None:
         ):
             step(client, url)
             print(f"  {step.__name__}: ok")
+    stopping_ends_followed_topics(destroyed)
+    print("  stopping_ends_followed_topics: ok")
 
     if failures:
         print("\nfailures:")

@@ -15,6 +15,9 @@ release does not; changes that break existing code are listed under
   belongs to the principal that opened it, and a request under any other
   principal is answered `404`, as for an unknown session. A client that
   changes identity mid-session starts a new one.
+- **Fixed: stopping a server while an agent followed a topic** destroyed the
+  task feeding it mid-wait, with a "Task was destroyed but it is pending"
+  report. Each worker loop now ends those tasks before it closes.
 
 ## 0.4.0 — 2026-12-06
 

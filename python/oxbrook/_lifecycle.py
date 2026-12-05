@@ -219,6 +219,10 @@ class Lifecycle:
             # loop subscribed first; that loop is about to close.
             for topic in list(self.app._topics.values()):
                 await topic._stop_tail()
+            # So does the task feeding each topic an agent follows (I-168).
+            mcp = getattr(self.app, "_mcp", None)
+            if mcp is not None:
+                await mcp.stop_feeds()
 
 
 class ServerHandle:

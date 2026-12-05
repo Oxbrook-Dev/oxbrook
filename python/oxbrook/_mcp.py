@@ -207,6 +207,11 @@ class Session:
                 self.channel = Topic(f"mcp:{self.id}")
             return self.channel
 
+    def following(self) -> list[Feed]:
+        """The topics this session follows, as a snapshot."""
+        with self._lock:
+            return list(self.feeds.values())
+
     @property
     def listening(self) -> bool:
         channel = self.channel
@@ -255,6 +260,11 @@ class Sessions:
     def __len__(self) -> int:
         with self._lock:
             return len(self._by_id)
+
+    def live(self) -> list[Session]:
+        """Every session, as a snapshot."""
+        with self._lock:
+            return list(self._by_id.values())
 
     def create(self, version: str, owner: Owner = None) -> "Session | None":
         """A new session for `owner`, or None when the process already holds
@@ -476,6 +486,31 @@ class MCP:
         if feed is not None:
             feed.close()
         return {}
+
+    async def stop_feeds(self) -> None:
+        """End the tasks feeding followed topics that run on this loop.
+
+        Called by each worker loop as it stops, before it closes (I-168). A
+        feed's task lives on the loop that took the subscribe, and the sessions
+        themselves are closed only after every loop has stopped; a task still
+        waiting then is destroyed pending instead of finishing. Closing the
+        subscription is what ends it, the same as an unsubscribe.
+        """
+        loop = asyncio.get_running_loop()
+        pending = []
+        for session in self.sessions.live():
+            for feed in session.following():
+                task = feed.task
+                if task is not None and not task.done() and task.get_loop() is loop:
+                    feed.close()
+                    pending.append(task)
+        if not pending:
+            return
+        _, stuck = await asyncio.wait(pending, timeout=1.0)
+        for task in stuck:
+            task.cancel()
+        if stuck:
+            await asyncio.wait(stuck, timeout=1.0)
 
     async def _pump(self, session: "Session", feed: Feed) -> None:
         """Forward a topic's messages to one session, one notification at a time.

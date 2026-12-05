@@ -5,7 +5,7 @@ top. While the version is `0.x`, a minor release may change the API and a patch
 release does not; changes that break existing code are listed under
 **Breaking** in the release that makes them.
 
-## Unreleased
+## 0.4.1 — 2026-12-06
 
 - **Fixed (security): an agent session could be used by another caller.** On
   the handshake wire, anyone holding a session's id could open its stream and

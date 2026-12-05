@@ -8,8 +8,9 @@ in the OpenAPI document.
 from oxbrook import App, Depends, Request
 from oxbrook.auth import APIKey, Principal, principal
 
-async def lookup_key(digest: str) -> Principal | None:
-    row = await db.fetchrow("select id, scopes from api_keys where digest = $1", digest)
+async def lookup_key(digest: str, request) -> Principal | None:
+    row = await request.state.pool.fetchrow(
+        "select id, scopes from api_keys where digest = $1", digest)
     return None if row is None else Principal(subject=str(row["id"]), scopes=row["scopes"])
 
 keys = APIKey(header="x-api-key", verify=lookup_key)
@@ -243,6 +244,26 @@ return {"key": key}                         # shown once, never stored
 
 An unsalted hash is the right tool for a random key and the wrong one for a
 password; `generate` makes keys long enough for it.
+
+### Looking credentials up
+
+A `verify` function for `APIKey`, `Bearer` or `Basic` that declares a
+parameter named `request` receives the request as a keyword argument, after
+the credential. That is how a lookup reaches the worker loop's own connection
+pool in `request.state`, as a handler does; a pool made at import time is
+shared by every loop and fails under load (see [Databases](database.md)).
+
+```python
+async def lookup_key(digest, request):
+    return await find_key(request.state.pool, digest)
+
+async def check_token(token, request): ...
+async def check_password(username, password, request): ...
+```
+
+A `verify` without a `request` parameter is called with the credential alone.
+The body has not been read when `verify` runs, and should not be: a refused
+caller is answered before it arrives.
 
 ### Bearer tokens
 

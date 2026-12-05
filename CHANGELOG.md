@@ -7,6 +7,11 @@ release does not; changes that break existing code are listed under
 
 ## Unreleased
 
+- **Added: a `verify` function can take the request.** `APIKey`, `Bearer` and
+  `Basic` pass the request by keyword to a `verify` that declares a `request`
+  parameter, so a credential can be looked up through the worker loop's pool
+  in `request.state`. Without it, a lookup had nowhere loop-safe to find a
+  database connection.
 - **Fixed: durable topics warned with redis-py 8.2.** The Redis client behind
   durable topics was given redis-py's synchronous retry policy, which redis-py
   8.2 replaces on first use with a `UserWarning`. It now gets the asyncio one.

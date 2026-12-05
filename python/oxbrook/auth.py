@@ -359,8 +359,8 @@ def principal(request: Any) -> Principal | None:
 # ---- shipped schemes --------------------------------------------------------
 
 
-async def _call(fn: Callable[..., Any], *args: Any) -> Any:
-    result = fn(*args)
+async def _call(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+    result = fn(*args, **kwargs)
     if inspect.isawaitable(result):
         result = await result
     return result
@@ -370,6 +370,30 @@ def _verifier(fn: Any, what: str) -> Any:
     if not callable(fn):
         raise TypeError(f"{what} needs verify=, a function; got {type(fn).__name__}")
     return fn
+
+
+def _takes_request(fn: Any) -> bool:
+    """Whether a verify function asks for the request, by declaring a parameter
+    named `request`. It then receives it as a keyword argument, which is how a
+    lookup reaches this worker loop's pool in `request.state` rather than a
+    module-level one (invariant 11). Asked by name, not by arity, so a function
+    with a defaulted extra parameter is never handed something it did not ask
+    for. Decided once, at construction."""
+    if fn is None:
+        return False
+    try:
+        parameters = inspect.signature(fn).parameters
+    except (TypeError, ValueError):  # a builtin, say: it cannot have asked
+        return False
+    found = parameters.get("request")
+    return found is not None and found.kind in (
+        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+        inspect.Parameter.KEYWORD_ONLY,
+    )
+
+
+def _with(request: Any, wanted: bool) -> dict[str, Any]:
+    return {"request": request} if wanted else {}
 
 
 def _found(value: Any, scheme: Any) -> Principal:
@@ -412,7 +436,9 @@ class Bearer(Scheme):
 
     For tokens this app can check itself, `JWT` does the verifying. `verify` is
     for everything else: a provider SDK, an opaque token looked up in a
-    database or introspected at the issuer.
+    database or introspected at the issuer. One that declares a `request`
+    parameter receives the request by keyword, for the worker loop's pool in
+    `request.state`.
 
     Refusals carry an RFC 6750 challenge: `invalid_token` for a token that did
     not verify, `insufficient_scope` with the scopes needed for a `403`.
@@ -430,6 +456,7 @@ class Bearer(Scheme):
         if verify is None and type(self) is Bearer:
             raise TypeError("Bearer needs verify=, a function from token to Principal or None")
         self.verify = verify
+        self._wants_request = _takes_request(verify)
         self.realm = realm
         self.name = name
         self.bearer_format = bearer_format
@@ -440,10 +467,14 @@ class Bearer(Scheme):
             return None
         if not token:
             raise Unauthenticated("token invalid")
+        if getattr(self, "_wants_request", False):
+            return await self.check(token, request=request)
         return await self.check(token)
 
-    async def check(self, token: str) -> Principal:
-        found = await _call(self.verify, token)
+    async def check(self, token: str, request: Any = None) -> Principal:
+        found = await _call(
+            self.verify, token, **_with(request, getattr(self, "_wants_request", False))
+        )
         if found is None:
             logger.info("bearer token refused by verify", extra={"scheme": self.name})
             raise Unauthenticated("token invalid")
@@ -1156,13 +1187,19 @@ def _bare(value: Any, what: str, scheme: bool = False) -> str:
 class APIKey(Scheme):
     """A key in a header or a cookie, looked up by its hash.
 
-        async def lookup_key(digest):        # -> Principal, or None if unknown
-            row = await db.fetchrow("select * from api_keys where digest = $1", digest)
+        async def lookup_key(digest, request):   # -> Principal, or None if unknown
+            row = await request.state.pool.fetchrow(
+                "select * from api_keys where digest = $1", digest)
             return None if row is None else Principal(
                 subject=row["id"], scopes=row["scopes"]
             )
 
         keys = APIKey(header="x-api-key", verify=lookup_key)
+
+    `verify` that declares a `request` parameter receives the request too, by
+    keyword, so a lookup reaches this worker loop's pool in `request.state`
+    rather than one made at import, which every loop would share. The same
+    holds for `Bearer` and `Basic`.
 
     `verify` receives the key's SHA-256 digest, never the key, so what is
     stored is the digest: a leaked table is not a list of working keys, and a
@@ -1187,6 +1224,7 @@ class APIKey(Scheme):
         self.header = header.lower() if header is not None else None
         self.cookie = cookie
         self.verify = _verifier(verify, "APIKey")
+        self._wants_request = _takes_request(verify)
         self.name = name
 
     @staticmethod
@@ -1209,7 +1247,7 @@ class APIKey(Scheme):
         raw = raw.strip()
         if not raw:
             raise Unauthenticated("API key invalid")
-        found = await _call(self.verify, self.digest(raw))
+        found = await _call(self.verify, self.digest(raw), **_with(request, self._wants_request))
         if found is None:
             logger.info("api key refused: unknown", extra={"scheme": self.name})
             raise Unauthenticated("API key invalid")
@@ -1264,7 +1302,8 @@ class Basic(Scheme):
 
     Compare the password against a slow hash — argon2, bcrypt, scrypt — in
     `verify`: a password is not a random key, and a fast hash of one is
-    cracked offline.
+    cracked offline. A `verify` that declares a `request` parameter receives
+    the request by keyword, for the worker loop's pool in `request.state`.
     """
 
 
@@ -1277,6 +1316,7 @@ class Basic(Scheme):
         allow_http: bool = False,
     ) -> None:
         self.verify = _verifier(verify, "Basic")
+        self._wants_request = _takes_request(verify)
         self.realm = realm
         self.name = name
         self.allow_http = allow_http
@@ -1299,7 +1339,8 @@ class Basic(Scheme):
                 "Basic(allow_http=True)", extra={"scheme": self.name},
             )
             raise Unauthenticated("Basic credentials are refused over plain HTTP")
-        found = await _call(self.verify, username, password)
+        found = await _call(self.verify, username, password,
+                            **_with(request, self._wants_request))
         if found is None:
             logger.info("basic credentials refused by verify", extra={"scheme": self.name})
             raise Unauthenticated("credentials invalid")

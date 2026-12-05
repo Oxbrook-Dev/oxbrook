@@ -1400,6 +1400,78 @@ def declarations_are_checked_where_written() -> None:
     App(auth=optional(Custom()))
 
 
+def verify_may_take_the_request() -> None:
+    """I-157: a verify that looks a credential up in a database needs the
+    worker loop's pool, which lives in `request.state`. Before, verify got the
+    credential alone, and the guide's own example reached for a module-level
+    pool — the bug invariant 11 names. A verify that declares `request` now
+    receives it, on HTTP and on a tool call alike; one that does not is called
+    exactly as before."""
+    from contextlib import asynccontextmanager
+
+    @asynccontextmanager
+    async def per_loop(_app):
+        # Stands in for a pool: something that belongs to one loop.
+        yield {"loop": asyncio.get_running_loop(),
+               "api_keys": {APIKey.digest("k-1"): "key-user"},
+               "tokens": {"t-1": "token-user"},
+               "passwords": {"ada": "pw"}}
+
+    seen: list[str] = []
+
+    def own_loop(request, what):
+        if request.state.loop is not asyncio.get_running_loop():
+            seen.append(f"{what} got another loop's state")
+
+    async def key_lookup(digest, request):
+        own_loop(request, "api key")
+        who = request.state.api_keys.get(digest)
+        return None if who is None else Principal(subject=who)
+
+    async def token_lookup(token, *, request):
+        own_loop(request, "bearer")
+        who = request.state.tokens.get(token)
+        return None if who is None else Principal(subject=who)
+
+    def password_lookup(username, password, request):
+        own_loop(request, "basic")
+        ok = request.state.passwords.get(username) == password
+        return Principal(subject=username) if ok else None
+
+    def plain(digest):                  # no request: called as it always was
+        return Principal(subject="plain") if digest == APIKey.digest("p-1") else None
+
+    schemes = (APIKey(header="x-key", verify=key_lookup)
+               | Bearer(verify=token_lookup)
+               | Basic(verify=password_lookup)
+               | APIKey(header="x-plain", verify=plain, name="plain"))
+    lookup = App(title="lookup", version="1", auth=schemes, worker_lifespan=per_loop)
+
+    @lookup.get("/who", tool=True)
+    async def who(_: Request, caller=Depends(principal)):
+        """Who is calling."""
+        return {"subject": caller.subject}
+
+    with TestClient(lookup, workers=4) as c:
+        for headers, expected in (
+            ({"x-key": "k-1"}, "key-user"),
+            (bearer("t-1"), "token-user"),
+            (basic("ada", "pw"), "ada"),
+            ({"x-plain": "p-1"}, "plain"),
+        ):
+            for _ in range(8):          # several requests, so several loops
+                got = c.get("/who", headers=headers)
+                check(got.status_code == 200 and got.json() == {"subject": expected},
+                      f"verify with {sorted(headers)}: {got.status_code} {got.text}")
+        check(c.get("/who", headers={"x-key": "nope"}).status_code == 401,
+              "an unknown key passed a verify that takes the request")
+        check(c.get("/who", headers=basic("ada", "wrong")).status_code == 401,
+              "a wrong password passed a verify that takes the request")
+        tool = c.call_tool("who", headers={"x-key": "k-1"})
+        check(tool == {"subject": "key-user"}, f"a tool call's verify gave {tool}")
+    check(not seen, f"verify saw the wrong state: {seen[:2]}")
+
+
 def sockets_are_rechecked() -> None:
     """`recheck=` closes a socket once the credentials that opened it fail."""
     members: dict[str, set[str]] = {"k-member": {"member"}}
@@ -1543,7 +1615,7 @@ def main() -> None:
     server_log.propagate = False
 
     for step in (declarations_are_checked_where_written, the_example_works,
-                 sockets_are_rechecked):
+                 sockets_are_rechecked, verify_may_take_the_request):
         try:
             step()
             print(f"  {step.__name__}: ok")

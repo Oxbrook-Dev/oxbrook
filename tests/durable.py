@@ -141,6 +141,26 @@ async def a_burst_of_publishes():
     await backend.close()
 
 
+async def retries_are_asynchronous():
+    """I-162: the pool was given redis-py's synchronous `Retry`. From redis-py
+    8.2 the asyncio client warns about it on first use and converts it,
+    dropping any custom retry behaviour. Checked by class, so it holds on a
+    redis-py that does not warn, and with warnings as errors around first use."""
+    import warnings
+
+    from redis.asyncio.retry import Retry as AsyncRetry
+
+    backend = RedisBackend(URL, prefix=PREFIX)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        client = backend.client()
+        await client.ping()
+    retry = client.connection_pool.connection_kwargs.get("retry")
+    check(isinstance(retry, AsyncRetry),
+          f"the durable pool retries with {type(retry).__module__}.{type(retry).__name__}")
+    await backend.close()
+
+
 async def at_least_once():
     """The milestone's exit criterion: killed mid-work, resumes losing nothing."""
     backend = RedisBackend(URL, prefix=PREFIX)
@@ -726,7 +746,8 @@ def shared_rate_limits():
 
 async def main_async():
     for step in (persistence_and_history, cross_node, separate_process, a_burst_of_publishes,
-                 at_least_once, competing_consumers, claiming_from_a_dead_consumer,
+                 retries_are_asynchronous, at_least_once, competing_consumers,
+                 claiming_from_a_dead_consumer,
                  survives_a_dropped_connection, refusals, trimming, resuming,
                  resuming_under_load):
         try:

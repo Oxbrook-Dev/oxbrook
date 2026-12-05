@@ -271,11 +271,14 @@ class RedisBackend:
         with self._lock:
             existing = self._clients.get(loop)
             if existing is None:
+                # The asyncio client's own Retry: the synchronous one is
+                # converted with a warning from redis-py 8.2, and its custom
+                # behaviour is not carried over (I-162).
                 import redis.asyncio as aioredis
+                from redis.asyncio.retry import Retry
                 from redis.backoff import ExponentialBackoff
                 from redis.exceptions import ConnectionError as RedisConnectionError
                 from redis.exceptions import TimeoutError as RedisTimeoutError
-                from redis.retry import Retry
 
                 pool = aioredis.BlockingConnectionPool.from_url(
                     self.url,

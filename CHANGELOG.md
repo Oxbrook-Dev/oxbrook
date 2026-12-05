@@ -5,6 +5,12 @@ top. While the version is `0.x`, a minor release may change the API and a patch
 release does not; changes that break existing code are listed under
 **Breaking** in the release that makes them.
 
+## Unreleased
+
+- **Fixed: durable topics warned with redis-py 8.2.** The Redis client behind
+  durable topics was given redis-py's synchronous retry policy, which redis-py
+  8.2 replaces on first use with a `UserWarning`. It now gets the asyncio one.
+
 ## 0.4.1 — 2026-12-06
 
 - **Fixed (security): an agent session could be used by another caller.** On

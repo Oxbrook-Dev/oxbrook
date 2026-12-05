@@ -820,5 +820,5 @@ with TestClient(app) as client:
 
 An app that trusts a provider is tested against one that behaves the same:
 Keycloak runs in a container and issues real tokens, from a realm file loaded
-at startup. `examples/oidc.py` is an app set up for the realm in Oxbrook's own
-`tests/keycloak/`, with the commands to get a token from it.
+at startup. [`examples/oidc.py`](repo:examples/oidc.py) is an app set up for the realm in Oxbrook's own
+[`tests/keycloak/`](repo:tests/keycloak/), with the commands to get a token from it.

@@ -151,5 +151,5 @@ subscription until the next message happened to arrive.
 A plain `GET` to a socket route returns `426`. Socket routes are left out of
 the OpenAPI document, because OpenAPI 3.1 has no vocabulary for them.
 
-`examples/live_feed.py` is a working chat page serving one topic over both SSE
+[`examples/live_feed.py`](repo:examples/live_feed.py) is a working chat page serving one topic over both SSE
 and WebSocket: open it in several tabs and post a message.

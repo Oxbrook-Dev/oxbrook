@@ -4,7 +4,7 @@ Firestore and the Realtime Database work through the Firebase Admin SDK. The
 SDK is synchronous, so its routes are [`blocking=True`](blocking.md) and run on
 the shared threadpool. Its clients are thread-safe and bound to no event loop,
 so one Firebase app serves the whole process. A complete service, tested
-against the emulators, is in `examples/firebase/`.
+against the emulators, is in [`examples/firebase/`](repo:examples/firebase/).
 
 ```bash
 pip install firebase-admin

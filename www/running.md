@@ -305,11 +305,11 @@ routes (in nginx, `proxy_request_buffering off`).
 
 ## Containers
 
-The repository ships a multi-stage `Dockerfile` that installs free-threaded
-3.14 with `uv`, builds the wheel, and installs it into a slim runtime image.
-The official Python images carry no free-threaded interpreter, so installing it
-explicitly keeps the container and the development machine on the same
-interpreter.
+The repository ships a multi-stage [`Dockerfile`](repo:Dockerfile) that
+installs free-threaded 3.14 with `uv`, builds the wheel, and installs it into
+a slim runtime image. The official Python images carry no free-threaded
+interpreter, so installing it explicitly keeps the container and the
+development machine on the same interpreter. From a clone of the repository:
 
 ```bash
 make image     # build oxbrook:dev

@@ -225,6 +225,12 @@ sources; the opening of `llms.txt` is [`hooks/llms-intro.md`](hooks/llms-intro.m
 A page whose first paragraph does not summarise it sets `description:` in its
 front matter, which the index and the HTML meta description both use.
 
+A reader who installed from PyPI has no checkout, so a page never names a file
+in the repository, such as an example, without linking it. Write the link as
+``[`examples/oidc.py`](repo:examples/oidc.py)``: the build points it at that
+file on GitHub at the release tag, and fails if the file does not exist. For
+the same reason, a `make` target belongs here rather than in a guide.
+
 Run it after changing a public docstring or a page. Write pages impersonally
 and address the reader as "you": state what the framework does and why, not the
 history of arriving at it.

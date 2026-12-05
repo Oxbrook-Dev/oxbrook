@@ -17,7 +17,7 @@ Redis is optional. Oxbrook imports and runs without it; only durable topics need
 it. Run it in a container:
 
 ```bash
-make up
+docker run -d --name redis -p 6379:6379 redis:8-alpine
 ```
 
 ## What durability adds
@@ -108,7 +108,7 @@ That is at-least-once, not exactly-once: a worker that crashes *after* charging
 and *before* acknowledging will see the message again. Make the work
 idempotent.
 
-`examples/durable_queue.py` demonstrates it. Killing the server with eight jobs
+[`examples/durable_queue.py`](repo:examples/durable_queue.py) demonstrates it. Killing the server with eight jobs
 unacknowledged recovered all eight.
 
 ## Emitting is an await
@@ -137,9 +137,12 @@ whole nodes, so the real length hovers a little above that.
 
 ## Two nodes, one Redis
 
+From a clone of the repository:
+
 ```bash
 make stack
 ```
 
-Builds the app image and runs two nodes against one Redis, which is the only
+Builds the app image and runs two nodes against one Redis, from
+[`docker-compose.stack.yml`](repo:docker-compose.stack.yml), which is the only
 way to exercise cross-process fan-out the way it actually ships.

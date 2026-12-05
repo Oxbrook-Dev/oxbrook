@@ -206,9 +206,9 @@ Turn the endpoint off entirely with `App(mcp_url=None)`.
 
 ## Verified against a real client
 
-`tests/capabilities.py` drives the official MCP SDK client against a running
-server, and `tests/agents.py` drives the transport underneath it on both
-wires. `tests/oidc.py` gives the same client nothing but the endpoint's URL and
+[`tests/capabilities.py`](repo:tests/capabilities.py) drives the official MCP SDK client against a running
+server, and [`tests/agents.py`](repo:tests/agents.py) drives the transport underneath it on both
+wires. [`tests/oidc.py`](repo:tests/oidc.py) gives the same client nothing but the endpoint's URL and
 a client id and secret, and it finds Keycloak through the metadata, gets a
 token and calls a tool.
 
@@ -218,5 +218,5 @@ test asserts the wire format separately: the SDK exposes `snake_case` names
 while the protocol on the wire is `camelCase`, so testing through the SDK alone
 would not detect a serialization error.
 
-`examples/agent_service.py` serves one set of declarations to curl, to an
+[`examples/agent_service.py`](repo:examples/agent_service.py) serves one set of declarations to curl, to an
 OpenAPI client and to an agent.

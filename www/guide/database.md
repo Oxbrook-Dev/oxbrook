@@ -4,7 +4,7 @@ Oxbrook has no database layer of its own. It runs any async driver, and gives
 it three things: a place to open a pool per worker loop, a dependency whose
 teardown commits or rolls back, and one JSON encoding for what a query returns.
 This page puts them together for PostgreSQL. A complete service, with its
-migrations, is in `examples/database/`.
+migrations, is in [`examples/database/`](repo:examples/database/).
 
 ```python
 from contextlib import asynccontextmanager
@@ -168,7 +168,7 @@ module-level pool again: one pool for every loop.
 
 Oxbrook does not run migrations. Alembic does, and works unchanged:
 `alembic init -t async migrations` gives an `env.py` for an async driver. Two
-changes to it are worth making, both in `examples/database/migrations/env.py`:
+changes to it are worth making, both in [`examples/database/migrations/env.py`](repo:examples/database/migrations/env.py):
 
 - **Read the URL from the environment**, from the same variable the app reads,
   rather than from `alembic.ini`. The two then cannot point at different

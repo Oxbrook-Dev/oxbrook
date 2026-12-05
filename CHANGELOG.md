@@ -7,6 +7,10 @@ release does not; changes that break existing code are listed under
 
 ## Unreleased
 
+- **Docs: repository files are linked.** Pages that named an example or a
+  test by its path in the repository now link it on GitHub at the release's
+  tag, and the steps that needed a clone of the repository (`make up`) say so
+  or give a command that works without one.
 - **`oxbrook routes` shows rate limits and the probes.** Each route's own
   limit is in its notes, an app-wide one is stated under the table, and
   `/livez`, `/readyz` and `/metrics` are listed, since they are served on the

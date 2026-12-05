@@ -188,12 +188,12 @@ make verify-gil    # GIL build
 
 Where there is no `make`, `python tests/run.py` runs the same list.
 
-`tests/verify.py` drives 5,000 concurrent requests, each carrying a unique
+[`tests/verify.py`](repo:tests/verify.py) drives 5,000 concurrent requests, each carrying a unique
 token, and asserts every response comes back with its own. That is the check
 that matters for queue dispatch, where the plausible bug is a reply delivered to
 the wrong request.
 
-Each case in `tests/hardening.py` names a defect that was demonstrated against
+Each case in [`tests/hardening.py`](repo:tests/hardening.py) names a defect that was demonstrated against
 a running server before it was fixed.
 
 ## Known gaps

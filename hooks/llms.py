@@ -12,6 +12,12 @@ rewritten: snippet includes are inlined, admonitions become blockquotes, and a
 the API reference is in the Markdown too. Relative links between pages already
 point at `.md` files, and the copies sit at their source paths, so they resolve
 there unchanged.
+
+It also resolves `repo:` links, for the HTML and the Markdown alike. A page
+written as `[the example](repo:examples/oidc.py)` links to that file on GitHub
+at the tag of the version being documented, since the site is built from
+releases and a reader who installed from PyPI has no checkout to find
+`examples/` in. A link to a path that does not exist fails the build.
 """
 
 from __future__ import annotations
@@ -32,6 +38,34 @@ LEFTOVER = re.compile(r"^(?:::: |!!! |\?\?\?\+? |=== |--8<--).*$", re.M)
 ADMONITION = re.compile(r'^(!!!|\?\?\?\+?) (\w+)(?: "([^"]*)")?\n((?:\n|    .*\n)*)', re.M)
 
 
+REPO_LINK = re.compile(r"\]\(repo:([^)\s]+)\)")
+VERSION = re.compile(r'^version = "([^"]+)"', re.M)
+
+
+def on_page_markdown(markdown: str, page, config, files) -> str:
+    return _repo_links(markdown, Path(config["config_file_path"]).parent, config,
+                       page.file.src_uri)
+
+
+def _repo_links(text: str, root: Path, config, src: str) -> str:
+    """`](repo:path)` as a link to that path on GitHub, at this version's tag."""
+    if "](repo:" not in text:
+        return text
+    match = VERSION.search((root / "Cargo.toml").read_text(encoding="utf-8"))
+    if not match or not config.get("repo_url"):
+        raise PluginError("llms: repo: links need repo_url and a version in Cargo.toml")
+    base = f"{config['repo_url'].rstrip('/')}/{{kind}}/v{match.group(1)}/"
+
+    def link(found: re.Match) -> str:
+        path = found.group(1)
+        if not (root / path).exists():
+            raise PluginError(f"llms: {src} links to repo:{path}, which does not exist")
+        kind = "tree" if (root / path).is_dir() else "blob"
+        return f"]({base.format(kind=kind)}{path})"
+
+    return REPO_LINK.sub(link, text)
+
+
 def on_post_build(config) -> None:
     docs = Path(config["docs_dir"])
     site = Path(config["site_dir"])
@@ -41,6 +75,7 @@ def on_post_build(config) -> None:
     pages = []  # (section, src path, title, summary, markdown)
     for section, src in _walk(config["nav"]):
         meta, text = _plain(docs, root, src, package)
+        text = _repo_links(text, root, config, src)
         leftover = LEFTOVER.search(text)
         if leftover:
             raise PluginError(f"llms: {src} still has {leftover.group(0)!r} in its Markdown")

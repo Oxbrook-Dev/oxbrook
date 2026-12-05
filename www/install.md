@@ -131,13 +131,16 @@ That gives you, without further configuration:
 
 ## Services
 
-Services run in containers rather than on the host.
+Redis, which [durable topics](streams/durable.md) need, and a database are
+best run in a container rather than installed on the host:
 
 ```bash
-make up      # start redis and postgres
-make down    # stop them and remove their volumes
-make stack   # build the app image and run two nodes against one redis
+docker run -d --name redis -p 6379:6379 redis:8-alpine
 ```
+
+A clone of the repository starts every service its own test suites use with
+`make up`, from its [`docker-compose.yml`](repo:docker-compose.yml); the
+[contributing guide](repo:CONTRIBUTING.md) covers them.
 
 ## Handler rules
 

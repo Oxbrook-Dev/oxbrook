@@ -5,7 +5,7 @@ C extensions on the free-threaded build without turning the GIL back on. The
 pattern is the one for [PostgreSQL](database.md): a client per worker loop, a
 transaction per request where writes must go together, and documents returned
 as they are or read into pydantic models. A complete service is in
-`examples/mongo/`.
+[`examples/mongo/`](repo:examples/mongo/).
 
 ```bash
 pip install pymongo

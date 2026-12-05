@@ -209,6 +209,67 @@ def targets_fail_with_a_reason(directory: Path) -> None:
           "an import error inside the app was reported as a usage error, hiding its traceback")
 
 
+LIMITED = '''
+from oxbrook import App, Health, Metrics, RateLimit, Request, Router
+
+health = Health()
+app = App(rate_limit=RateLimit("100/minute"), health=health, metrics=Metrics())
+plain = App(health=Health(live="/alive"), openapi_url=None, docs_url=None, mcp_url=None)
+api = Router(prefix="/api", rate_limit=RateLimit("10/second", burst=20))
+
+@health.check
+async def database(state):
+    return True
+
+@app.post("/login", rate_limit=RateLimit("5/minute", key="principal"))
+async def login(_: Request):
+    return {}
+
+@api.get("/items")
+async def items(_: Request):
+    return []
+
+@api.get("/open", rate_limit=None)
+async def open_(_: Request):
+    return []
+
+app.include(api)
+'''
+
+
+def routes_show_limits_and_probes(directory: Path) -> None:
+    """The listing used to leave out rate limits, and the probes and metrics
+    served on the same port, which have no route of their own."""
+    (directory / "limited.py").write_text(LIMITED)
+    result = oxbrook("routes", "limited:app", cwd=directory)
+    check(result.returncode == 0, f"routes failed: {result.stderr}")
+    table = result.stdout
+    rows = {line.split()[1]: line for line in table.splitlines()[1:] if len(line.split()) > 1}
+    check("limit 5/minute per principal" in rows.get("/login", ""),
+          f"a route's own limit is missing:\n{table}")
+    check("limit 10/second, burst 20" in rows.get("/api/items", ""),
+          f"a router's limit is missing:\n{table}")
+    check("/second" not in rows.get("/api/open", "/second"),
+          f"a route exempted from its router's limit is listed with one:\n{table}")
+    for path, note in (("/livez", "liveness"), ("/readyz", "readiness"), ("/metrics", "metrics")):
+        check(note in rows.get(path, ""), f"{path} is not listed as {note}:\n{table}")
+    check("every route: limit 100/minute" in table,
+          f"the app's own limit is not stated:\n{table}")
+
+    listed = json.loads(oxbrook("routes", "limited:app", "--json", cwd=directory).stdout)
+    by_path = {row["path"]: row for row in listed}
+    check("limit 5/minute per principal" in by_path["/login"]["notes"],
+          f"routes --json left out a limit: {by_path.get('/login')}")
+    check("/livez" in by_path, "routes --json left out the probes")
+
+    # Readiness with no checks is answered by the server, with no route either.
+    table = oxbrook("routes", "limited:plain", cwd=directory).stdout
+    for path in ("/alive", "/readyz"):
+        check(path in table, f"{path} is not listed for an app without checks:\n{table}")
+    check("/metrics" not in table and "every route" not in table,
+          f"an app without metrics or a limit was listed with them:\n{table}")
+
+
 #: Well under the shutdown grace of 10 s, which is what a stop that waited for
 #: a worker loop never told to stop took.
 PROMPT = 5.0
@@ -415,7 +476,8 @@ def reload_follows_edits(directory: Path) -> None:
 
 def main() -> None:
     directory = project()
-    for step in (both_commands_exist, routes_and_openapi, targets_fail_with_a_reason,
+    for step in (both_commands_exist, routes_and_openapi, routes_show_limits_and_probes,
+                 targets_fail_with_a_reason,
                  run_stops_gracefully, log_level_reaches_the_app,
                  a_test_client_leaves_signals_alone,
                  reload_follows_edits):

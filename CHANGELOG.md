@@ -7,6 +7,11 @@ release does not; changes that break existing code are listed under
 
 ## Unreleased
 
+- **`oxbrook routes` shows rate limits and the probes.** Each route's own
+  limit is in its notes, an app-wide one is stated under the table, and
+  `/livez`, `/readyz` and `/metrics` are listed, since they are served on the
+  same port without a route. In `--json`, a note can now contain a comma; in
+  the table, notes are separated by `; `.
 - **Fixed: an application's own logs were dropped under `oxbrook run`.**
   `--log-level` set only Oxbrook's loggers, so an app's INFO lines never
   printed and its DEBUG lines could not be turned on. It now sets the root

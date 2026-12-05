@@ -82,8 +82,11 @@ oxbrook settings main:app        # the variables its Settings read, and what is 
 `oxbrook new DIRECTORY` starts a project instead; see
 [Starting a project](install.md#starting-a-project).
 
-`routes` marks tools, WebSockets, streaming bodies, forms and router middleware,
-and lists `/openapi.json`, `/docs` and `/mcp` as the server would serve them.
+`routes` marks tools, WebSockets, streaming bodies, forms, router middleware,
+who may call each route and its own rate limit, and lists `/openapi.json`,
+`/docs` and `/mcp` as the server would serve them, with the health probes and
+`/metrics` that the server answers before routing. An app-wide rate limit is
+stated once, under the table.
 `openapi` writes the document without starting a server, for generating clients
 in CI. `settings` exits with status 1 when a variable the app needs is missing
 or invalid; see [Configuration](guide/configuration.md#checking-what-is-needed).

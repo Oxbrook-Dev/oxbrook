@@ -493,6 +493,7 @@ def routes(args: argparse.Namespace) -> int:
     # so the list is what a running server would serve.
     app._register_docs()
     app._register_mcp()
+    app._register_health()
     builtin = [r for r in app.routes if r not in declared]
 
     rows = []
@@ -512,40 +513,77 @@ def routes(args: argparse.Namespace) -> int:
             notes.append("form")
         if route.middleware:
             notes.append(f"{len(route.middleware)} router middleware")
+        if route.rate_limit is not None:
+            notes.append(describe_limit(route.rate_limit))
         # Every route's answer to "who may call this", so a route left public
         # in an app that is not stands out.
         auth = describe_auth(route.auth, app.auth)
         if auth:
             notes.append(auth if auth == "public" else f"auth {auth}")
+        if route in builtin and app._unlimited(route):
+            notes.append("readiness probe")
         if route in builtin:
             notes.append("built in")
         fn = route.fn
         handler = ("oxbrook" if route in builtin
                    else f"{getattr(fn, '__module__', '?')}.{getattr(fn, '__qualname__', '?')}")
-        rows.append(("WS" if route.websocket else route.method, route.path, handler,
-                     ", ".join(notes)))
+        rows.append(("WS" if route.websocket else route.method, route.path, handler, notes))
+
+    # Answered by the server before routing, so they have no route: listed
+    # anyway, because they are served on the same port unless `--admin-port`
+    # moves them, and a listing that hides them hides public paths.
+    health, served = app.health, {(r.method, r.path) for r in app.routes}
+    if health is not None and health.live is not None:
+        rows.append(("GET", health.live, "oxbrook", ["liveness probe", "built in"]))
+    if health is not None and health.ready is not None and ("GET", health.ready) not in served:
+        rows.append(("GET", health.ready, "oxbrook", ["readiness probe", "built in"]))
+    if app.metrics is not None:
+        rows.append(("GET", app.metrics.path, "oxbrook", ["metrics", "built in"]))
 
     for mount in app.mounts:
         path = mount.prefix if mount.prefix == "/" else f"{mount.prefix}/"
         notes = ["static files"]
         if mount.fallback:
             notes.append(f"fallback {mount.fallback}")
-        rows.append(("GET", f"{path}*", mount.directory, ", ".join(notes)))
+        rows.append(("GET", f"{path}*", mount.directory, notes))
 
     if args.json:
         print(json.dumps([
-            {"method": m, "path": p, "handler": h, "notes": n.split(", ") if n else []}
-            for m, p, h, n in rows
+            {"method": m, "path": p, "handler": h, "notes": n} for m, p, h, n in rows
         ], indent=2))
         return 0
 
+    # Notes are separated by "; " in the table, as one can hold a comma.
+    rows = [(m, p, h, "; ".join(n)) for m, p, h, n in rows]
     widths = [max(len(row[i]) for row in [("METHOD", "PATH", "HANDLER", ""), *rows])
               for i in range(3)]
     header = ("METHOD", "PATH", "HANDLER", "NOTES")
     for row in (header, *rows):
         print(f"{row[0]:<{widths[0]}}  {row[1]:<{widths[1]}}  {row[2]:<{widths[2]}}  {row[3]}"
               .rstrip())
+    if app.rate_limit is not None:
+        # Once, not on every row: it applies to every request but the probes.
+        print(f"\nevery route: {describe_limit(app.rate_limit)}")
     return 0
+
+
+def describe_limit(limit: Any) -> str:
+    """A rate limit as the routes listing shows it: `limit 10/second, burst 20`."""
+    text = f"limit {limit.rate}"
+    if limit.key != "client":
+        text += f" per {limit.key}"
+    count, _, _ = limit.rate.partition("/")
+    if limit.burst != min(int(count), _limits_max_burst()):
+        text += f", burst {limit.burst}"
+    if limit.shared is not None:
+        text += f", shared as {limit.shared.name!r}"
+    return text
+
+
+def _limits_max_burst() -> int:
+    from ._limits import _MAX_BURST
+
+    return _MAX_BURST
 
 
 def openapi(args: argparse.Namespace) -> int:

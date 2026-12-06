@@ -74,7 +74,11 @@ uv run oxbrook settings app.main:app       # list the settings and what is missi
 6. **Configuration** goes in `app/settings.py` as fields on `AppSettings`,
    read from `APP_*` environment variables. Do not read `os.environ` in the
    code. Type secrets as `pydantic.SecretStr`. Add new variables to
-   `.env.example`.
+   `.env.example`. `create_app()` in `app/main.py` builds the app from one
+   `AppSettings`; a handler reads it as `request.state.settings`, and a
+   test that needs other values builds its own app with
+   `create_app(AppSettings(...))`. Never create settings at module level and
+   import them.
 
 7. **`tool=True` exposes a route to AI agents** over MCP at `/mcp`. Only add it
    to routes that are safe for an agent to call; never to one that deletes or

@@ -22,7 +22,7 @@ uv run pytest
 ## Layout
 
 ```text
-app/main.py       the App: settings, lifespan, routers
+app/main.py       create_app(): settings, lifespan, routers
 app/settings.py   configuration, read from APP_* environment variables
 app/notes.py      the /notes routes and their models
 tests/            pytest, against a real server

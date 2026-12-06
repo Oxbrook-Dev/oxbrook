@@ -54,6 +54,34 @@ test sets one:
 config = Config(database_url="postgresql://localhost/test")
 ```
 
+For that to reach the app, build the app from settings rather than import a
+module-level instance. An instance imported by name is copied into every
+module that imports it, and settings are frozen, so a test has nothing to
+replace. A function that takes the settings, and hands them to handlers
+through the lifespan, gives a test its own app:
+
+```python
+def create_app(config: Config | None = None) -> App:
+    config = config or Config()
+
+    @asynccontextmanager
+    async def lifespan(_app):
+        yield {"config": config}        # request.state.config in a handler
+
+    return App(debug=config.debug, lifespan=lifespan)
+
+app = create_app()
+```
+
+```python
+def test_debug_pages():
+    with TestClient(create_app(Config(debug=True, ...))) as client:
+        ...
+```
+
+`oxbrook new` writes a project this way. A module-level `app` still serves
+`oxbrook run main:app`; `--factory` runs `main:create_app` instead.
+
 Settings are frozen once read: they are shared by every worker loop and
 thread, and a setting changed while the server runs would be one no one could
 see. A subclass keeps its parent's prefix unless it states its own.

@@ -19,6 +19,9 @@ entering the block runs startup, leaving it runs shutdown. If startup raises,
 entering the block raises that same exception, rather than the client reporting
 a refused connection.
 
+An app built by a function can be built again for a test with other
+settings; see [Configuration](configuration.md#settings).
+
 ## Why a real server
 
 A client that called handlers directly would skip routing, parameter coercion,

@@ -28,7 +28,7 @@ EXPECTED = {
     ".env.example", ".gitignore", ".python-version", ".github/workflows/test.yml", "AGENTS.md",
     "CLAUDE.md", "README.md",
     "pyproject.toml", "app/__init__.py", "app/main.py", "app/notes.py", "app/settings.py",
-    "tests/conftest.py", "tests/test_notes.py",
+    "tests/conftest.py", "tests/test_notes.py", "tests/test_settings.py",
 }
 
 
@@ -45,6 +45,33 @@ def oxbrook(*args: str, cwd: Path) -> subprocess.CompletedProcess:
 def files(directory: Path) -> set[str]:
     return {p.relative_to(directory).as_posix() for p in directory.rglob("*")
             if p.is_file() and "__pycache__" not in p.parts and ".pytest_cache" not in p.parts}
+
+
+SETTINGS_PROBE = '''
+from oxbrook import Request
+from oxbrook.testing import TestClient
+
+from app.main import create_app
+from app.settings import AppSettings
+
+
+def test_another_app_from_other_settings():
+    app = create_app(AppSettings(debug=True))
+    assert app.debug is True
+
+    @app.get("/probe-settings")
+    async def probe(request: Request):
+        return {"debug": request.state.settings.debug}
+
+    with TestClient(app) as client:
+        assert client.get("/probe-settings").json() == {"debug": True}
+
+
+def test_the_default_app_reads_the_environment():
+    from app.main import app
+
+    assert app.debug is False
+'''
 
 
 def makes_a_project_that_passes_its_own_tests() -> None:
@@ -78,8 +105,20 @@ def makes_a_project_that_passes_its_own_tests() -> None:
 
         tests = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"],
                                cwd=project, capture_output=True, text=True, timeout=180)
-        check(tests.returncode == 0 and "4 passed" in tests.stdout,
+        check(tests.returncode == 0 and "6 passed" in tests.stdout,
               f"the new project's own tests failed:\n{tests.stdout[-2000:]}{tests.stderr[-2000:]}")
+
+        # Settings used to be one module-level instance imported by name, so
+        # a test could not give the app others: frozen, and copied into every
+        # importing module. A test of one's own must be able to.
+        probe = project / "tests" / "test_probe_settings.py"
+        probe.write_text(SETTINGS_PROBE, encoding="utf-8")
+        ran = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                              str(probe)], cwd=project, capture_output=True, text=True,
+                             timeout=180)
+        check(ran.returncode == 0,
+              f"a test could not give the app other settings:\n{ran.stdout[-2000:]}")
+        probe.unlink()
 
         listed = oxbrook("routes", "app.main:app", "--json", cwd=project)
         check(listed.returncode == 0, f"oxbrook routes failed: {listed.stderr}")

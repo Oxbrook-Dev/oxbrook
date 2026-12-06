@@ -7,6 +7,10 @@ release does not; changes that break existing code are listed under
 
 ## Unreleased
 
+- **`oxbrook new` writes a `create_app()` factory.** Settings reach handlers
+  as `request.state.settings` instead of a module-level instance imported by
+  name, which no test could replace. A test builds its own app with
+  `create_app(AppSettings(...))`; the configuration guide shows the pattern.
 - **Breaking: constraints on a path or query parameter are refused.** A
   parameter annotated `Annotated[int, Field(ge=1, le=100)]` used to register
   with its constraints ignored, so the handler received values it declared

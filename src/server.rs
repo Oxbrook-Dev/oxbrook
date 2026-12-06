@@ -1281,7 +1281,7 @@ async fn upgrade_websocket(
                 let refusal = limited(&mut reply).then_some(Refusal::Limited);
                 let body = match reply.body {
                     Body::Full(bytes) => Bytes::from(bytes),
-                    Body::Stream(..) => Bytes::new(),
+                    Body::Stream(..) | Body::File(_) => Bytes::new(),
                 };
                 let mut builder = Response::builder()
                     .status(reply.status)
@@ -1825,6 +1825,26 @@ async fn handle(
                 abandon.answered();
             }
             let refusal = limited(&mut reply).then_some(Refusal::Limited);
+            // A file answers for itself: its status, length and validators
+            // come from the file and the conditional headers, and a HEAD is
+            // answered there too. The handler's own headers are added after.
+            if let Body::File(chosen) = reply.body {
+                let mut response = crate::files::send(*chosen, head).await;
+                if response.status() != StatusCode::NOT_FOUND {
+                    for (name, value) in &reply.headers {
+                        if let (Ok(name), Ok(value)) = (
+                            hyper::header::HeaderName::from_bytes(name.as_bytes()),
+                            HeaderValue::from_str(value),
+                        ) {
+                            response.headers_mut().append(name, value);
+                        }
+                    }
+                }
+                if let Some(refusal) = refusal {
+                    response.extensions_mut().insert(refusal);
+                }
+                return Ok(response);
+            }
             // A HEAD reply carries the headers a GET would, including the
             // length it would have had, but no body.
             let plan = match (&state.compression, &reply.body) {
@@ -1840,7 +1860,7 @@ async fn handle(
             if head {
                 let length = match &reply.body {
                     Body::Full(bytes) => bytes.len(),
-                    Body::Stream(..) => 0,
+                    Body::Stream(..) | Body::File(_) => 0,
                 };
                 let mut builder = Response::builder()
                     .status(reply.status)
@@ -1892,6 +1912,7 @@ async fn handle(
                     }
                     _ => full(Bytes::from(bytes)),
                 },
+                Body::File(_) => unreachable!("answered above"),
                 // Headers go out now; chunks follow as the handler produces
                 // them, which is what makes SSE possible. `guard` is moved into
                 // the closure so it lives exactly as long as the body, and its

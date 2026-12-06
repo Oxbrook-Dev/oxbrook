@@ -44,8 +44,9 @@ from typing import Any
 from ._capabilities import Capability, CapabilityError
 from ._logging import logger
 from ._middleware import Reply, merge
-from ._response import Response
+from ._response import File, Response, StreamingResponse
 from ._schema import encode, jsonable
+from ._sse import SSE
 from ._streams import Topic
 from .auth import principal
 
@@ -608,6 +609,14 @@ class MCP:
         if isinstance(result, Reply):
             result, status, _headers = merge(result)
 
+        if isinstance(result, File | StreamingResponse | SSE):
+            # A tool's result is one message; a file or an open stream is
+            # not, and would otherwise be encoded as its own repr.
+            logger.error("tool answered with a %s", type(result).__name__, extra={"tool": name})
+            return _tool_error(
+                "this tool answers with a file or a stream, which a tool call cannot return"
+            )
+
         if isinstance(result, Response):
             body = result.encoded().decode("utf-8", "replace")
             # An HTTPError, a validation failure, or middleware refusing the
@@ -772,7 +781,6 @@ class MCP:
         No session, no GET, nothing to clean up afterwards — the stream's life
         is the request's life, which is what an Oxbrook handler already is.
         """
-        from ._sse import SSE
 
         request_id = message.get("id")
         if request_id is None:
@@ -995,7 +1003,6 @@ class MCP:
         Everything the server says on its own initiative goes here. Without it
         an agent can only ask; with it, it can be told.
         """
-        from ._sse import SSE
 
         if not self.origin_allowed(request):
             return self._refuse(INVALID_REQUEST, "origin not allowed", 403)

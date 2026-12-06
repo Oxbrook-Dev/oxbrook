@@ -23,7 +23,7 @@ from ._logging import JsonFormatter, json_logging
 from ._metrics import Metrics
 from ._middleware import Reply
 from ._redis import Consumer, Message, RedisBackend
-from ._response import Response
+from ._response import File, Response, StreamingResponse
 from ._routers import Router
 from ._schema import RequestValidationError
 from ._sessions import Session, Sessions
@@ -53,6 +53,7 @@ __all__ = [
     "Consumer",
     "Depends",
     "Event",
+    "File",
     "Form",
     "FormData",
     "HTTPError",
@@ -73,6 +74,7 @@ __all__ = [
     "Settings",
     "SettingsError",
     "Stream",
+    "StreamingResponse",
     "Subscription",
     "Telemetry",
     "Topic",

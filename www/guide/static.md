@@ -167,10 +167,16 @@ middleware nor exception handlers apply to them. A file that should only reach
 signed-in users belongs behind a route:
 
 ```python
-@app.get("/reports/{name}")
-async def report(request: Request, name: str, user = Depends(current_user)):
-    ...
+@app.get("/reports/{report_id}", auth=staff)
+async def report(request: Request, report_id: int):
+    path = await request.state.reports.path_for(report_id)   # your own lookup
+    return File(path, filename=f"report-{report_id}.pdf")
 ```
+
+A [`File`](responses.md#files) is answered by the same code as a mount's
+files, so it streams from disk and honours ranges and conditional requests.
+What a mount does and a `File` does not is decide the path: the handler names
+it, so a path built from a client's input must be checked by the handler.
 
 ## Speed
 

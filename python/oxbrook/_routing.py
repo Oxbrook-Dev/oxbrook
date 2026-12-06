@@ -32,7 +32,7 @@ from ._depends import bind as bind_dependencies
 from ._errors import HTTPError
 from ._forms import Form, has_files
 from ._middleware import Reply
-from ._response import Response
+from ._response import File, Response, StreamingResponse
 from ._schema import (
     HAVE_PYDANTIC,
     RequestValidationError,
@@ -319,11 +319,12 @@ def check_answers(status: Any, responses: Any, where: str) -> dict[int, str]:
 
 def bind_status(fn: Callable[..., Any], status: int) -> Callable[..., Any]:
     """Give a bare return value the route's `status=`. A `Reply` or `Response`
-    already says what it answers, and an `SSE` stream has its own status."""
+    already says what it answers, a stream has its own status, and a `File`'s
+    is decided by the request."""
 
     async def handler(*args, **params):
         result = await fn(*args, **params)
-        if isinstance(result, Reply | Response | SSE):
+        if isinstance(result, Reply | Response | SSE | File | StreamingResponse):
             return result
         return Reply(result, status=status)
 

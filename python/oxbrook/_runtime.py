@@ -16,7 +16,7 @@ import uuid
 from ._errors import PROBLEM, HTTPError, http_error_body, problem
 from ._logging import logger
 from ._middleware import Reply, merge
-from ._response import Response, header_pairs
+from ._response import File, Response, StreamingResponse, header_pairs
 from ._schema import RequestValidationError, encode, is_model_instance, to_json
 from ._sse import CLOSED, FULL, SSE, SSE_HEADERS, format_event
 from ._websocket import WebSocket
@@ -227,6 +227,95 @@ async def pump_sse(sse, responder):
             close()
 
 
+def send_file(request, responder, file, status, extra) -> None:
+    """Hand a `File` to Rust, which reads and sends it off the worker loop.
+
+    The conditional and range headers are read here, from the request Python
+    already holds, rather than copied out of every request in Rust on the
+    chance that its handler answers with a file.
+    """
+    if status is not None:
+        # 200, 206, 304 or 416 is the file's answer to the request; a status
+        # chosen in advance would contradict it.
+        raise TypeError("a File decides its own status; a Reply around it cannot set one")
+    headers = request.headers
+    responder.send_file(
+        file.path,
+        file.content_type,
+        file.header_list(dict(extra) if extra else None),
+        headers.get("if-none-match"),
+        headers.get("if-modified-since"),
+        headers.get("range"),
+        headers.get("if-range"),
+    )
+
+
+async def pump_stream(response, responder, status, extra) -> None:
+    """Send a `StreamingResponse` as its source yields, until it ends or the
+    client leaves. The same shape as `pump_sse`, without events or pings."""
+    loop = asyncio.get_running_loop()
+    gone = loop.create_future()
+
+    def _client_left():
+        if not gone.done():
+            gone.set_result(None)
+
+    headers = header_pairs({**response.headers, **dict(extra or ())})
+    responder.start_stream(status or response.status, response.content_type, headers)
+    responder.notify_disconnect(_client_left)
+
+    iterator = response.source.__aiter__()
+    pending = None
+    try:
+        while True:
+            pending = asyncio.ensure_future(iterator.__anext__())
+            await asyncio.wait({pending, gone}, return_when=asyncio.FIRST_COMPLETED)
+            if not pending.done():
+                break  # the client left; `finally` cancels the wait
+            done, pending = pending, None
+            try:
+                chunk = done.result()
+            except StopAsyncIteration:
+                break
+            except Exception as exc:  # noqa: BLE001
+                # The status has gone out, so the body is cut short here and
+                # the reason goes to the log, which nothing above will write:
+                # the handler returned before this began.
+                logger.exception("streaming response source raised", exc_info=exc)
+                _note(responder, exc)
+                break
+            if isinstance(chunk, str):
+                chunk = chunk.encode()
+            elif not isinstance(chunk, (bytes, bytearray, memoryview)):
+                logger.error(
+                    "streaming response source yielded %s, not bytes or str",
+                    type(chunk).__name__,
+                )
+                break
+            result = responder.send_chunk(chunk)
+            if result == FULL:
+                # Waiting is the backpressure: the source is not asked for
+                # its next chunk until this one has room.
+                result = await _wait_for_room(responder, chunk, gone)
+            if result == CLOSED:
+                break
+    finally:
+        if pending is not None:
+            pending.cancel()
+            # Settled before closing: an async generator still inside the
+            # cancelled step refuses `aclose` as already running.
+            await asyncio.wait({pending})
+        responder.end_stream()
+        # An async generator's `finally` blocks run now, not when it is
+        # collected: a cursor or a file it holds is released with the stream.
+        close = getattr(response.source, "aclose", None)
+        if close is not None:
+            try:
+                await close()
+            except Exception as exc:  # noqa: BLE001
+                logger.exception("streaming response source failed to close", exc_info=exc)
+
+
 #: Constructors the Rust side calls for parameter types it validated but
 #: cannot build. Values reaching these have already been canonicalised in Rust,
 #: so they cannot fail here.
@@ -327,6 +416,10 @@ async def _respond(handler, request, responder, params, debug) -> bool:
 
         if isinstance(result, SSE):
             await pump_sse(result, responder)
+        elif isinstance(result, File):
+            send_file(request, responder, result, status_override, extra_headers)
+        elif isinstance(result, StreamingResponse):
+            await pump_stream(result, responder, status_override, extra_headers)
         elif isinstance(result, Response):
             responder.send(
                 result.status, result.content_type, result.encoded(), result.header_list()

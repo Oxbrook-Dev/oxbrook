@@ -20,6 +20,12 @@ app fallback — which answers a browser loading a page but not a mistyped
 `fetch`, found while building this: with the app at `/`, an API typo got
 `index.html` and a 200 — ranges, conditional requests, HEAD, and that a file is
 served even when every Python worker is busy.
+
+And the two answers a handler gives when the body should not be held in
+memory (I-158): a `File` the handler chose after its own checks, served by
+the same code as a mount's files, and a `StreamingResponse` from an async
+iterable, which waits for a slow client rather than dropping chunks and closes
+its source when the client leaves.
 """
 import asyncio
 import os
@@ -30,7 +36,7 @@ import threading
 import time
 from pathlib import Path
 
-from oxbrook import CORS, App, Request
+from oxbrook import CORS, App, File, HTTPError, Reply, Request, StreamingResponse
 from oxbrook.testing import TestClient
 
 failures: list[str] = []
@@ -483,6 +489,210 @@ def precompressed_variants(site: Path) -> None:
     shutil.rmtree(pre, ignore_errors=True)
 
 
+def handler_files(site: Path) -> None:
+    """I-158: a download behind the handler's own checks, without reading it
+    into memory, and answered as a mount's file is: validators, ranges, HEAD."""
+    big = (site / "big.bin").read_bytes()
+    app = App(openapi_url=None, docs_url=None)
+
+    @app.get("/download/{name}")
+    async def download(_: Request, name: str, allowed: bool = True):
+        if not allowed:
+            raise HTTPError(403, "not yours")
+        return File(site / name, filename=name)
+
+    @app.get("/csv")
+    async def csv(_: Request):
+        return File(str(site / "data.json"), content_type="text/csv",
+                    headers={"X-Export": "1"})
+
+    @app.get("/shown")
+    async def shown(_: Request):
+        return File(site / "logo.png", filename="logo.png", inline=True)
+
+    @app.get("/annotated")
+    async def annotated(_: Request):
+        return Reply(File(site / "app.js"), headers={"X-Extra": "yes"})
+
+    @app.get("/restatused")
+    async def restatused(_: Request):
+        return Reply(File(site / "app.js"), status=201)
+
+    @app.post("/created", status=201)
+    async def created(_: Request):
+        return File(site / "app.js")
+
+    @app.get("/missing")
+    async def missing(_: Request):
+        return File(site / "nope.txt")
+
+    @app.get("/directory")
+    async def directory(_: Request):
+        return File(site / "docs")
+
+    @app.get("/agent", tool=True)
+    async def agent(_: Request):
+        return File(site / "app.js")
+
+    with TestClient(app, workers=1) as client:
+        r = client.get("/download/big.bin")
+        check(r.status_code == 200 and r.content == big,
+              f"a big file: {r.status_code}, {len(r.content)} of {len(big)} bytes")
+        check(r.headers.get("content-length") == str(len(big)),
+              f"its length: {r.headers.get('content-length')}")
+        check(r.headers.get("accept-ranges") == "bytes" and r.headers.get("etag"),
+              f"no validators or ranges: {dict(r.headers)}")
+        check(r.headers.get("content-disposition") == 'attachment; filename="big.bin"; '
+              "filename*=UTF-8''big.bin", f"disposition: {r.headers.get('content-disposition')}")
+        etag = r.headers["etag"]
+
+        r = client.get("/download/big.bin", headers={"If-None-Match": etag})
+        check(r.status_code == 304 and r.content == b"", f"a matching ETag: {r.status_code}")
+        r = client.get("/download/big.bin", headers={"Range": "bytes=10-19"})
+        check(r.status_code == 206 and r.content == big[10:20]
+              and r.headers.get("content-range") == f"bytes 10-19/{len(big)}",
+              f"a range: {r.status_code} {r.headers.get('content-range')} {r.content!r}")
+        r = client.get("/download/big.bin", headers={"Range": "bytes=10-19", "If-Range": '"x"'})
+        check(r.status_code == 200 and len(r.content) == len(big),
+              f"a stale If-Range must send the whole file: {r.status_code}")
+        r = client.head("/download/big.bin")
+        check(r.status_code == 200 and r.content == b""
+              and r.headers.get("content-length") == str(len(big)),
+              f"HEAD: {r.status_code} {r.headers.get('content-length')} {len(r.content)}")
+
+        r = client.get("/download/café menu.txt")
+        check(r.headers.get("content-disposition") == 'attachment; filename="caf_ menu.txt"; '
+              "filename*=UTF-8''caf%C3%A9%20menu.txt",
+              f"a non-ASCII name: {r.headers.get('content-disposition')}")
+        check(r.text == "unicode", f"its body: {r.text!r}")
+        r = client.get("/download/big.bin", params={"allowed": "false"})
+        check(r.status_code == 403, f"the handler's own check ran first: {r.status_code}")
+
+        r = client.get("/csv")
+        check(r.headers.get("content-type") == "text/csv" and r.headers.get("x-export") == "1",
+              f"a given content type and header: {dict(r.headers)}")
+        check(client.get("/shown").headers.get("content-disposition", "").startswith("inline;"),
+              "inline=True must say inline")
+        r = client.get("/annotated")
+        check(r.status_code == 200 and r.headers.get("x-extra") == "yes"
+              and r.text == "console.log('hi')", f"a Reply's headers: {dict(r.headers)}")
+        check(client.get("/restatused").status_code == 500,
+              "a Reply status around a File must be refused, not sent")
+        check(client.post("/created").status_code == 200,
+              "a route's status= must not override what the file answers")
+        check(client.get("/missing").status_code == 404, "a missing file must be a 404")
+        check(client.get("/directory").status_code == 404, "a directory must be a 404")
+        r = client.mcp("tools/call", {"name": "agent", "arguments": {}})
+        check(r.get("isError") is True and "file or a stream" in r["content"][0]["text"],
+              f"a tool answering with a file: {r}")
+
+    for bad, kind in [((42,), TypeError), (("x",), None)]:
+        try:
+            File(*bad)
+            check(kind is None, f"File{bad} was accepted")
+        except Exception as exc:
+            check(kind is not None and isinstance(exc, kind), f"File{bad} raised {exc!r}")
+    for name in ["evil\r\nSet-Cookie: x=1", ""]:
+        try:
+            File("x", filename=name)
+            check(False, f"filename {name!r} was accepted")
+        except (TypeError, ValueError):
+            pass
+
+
+def streamed_responses() -> None:
+    """I-158: a body sent as it is produced. A slow client makes the source
+    wait instead of losing chunks, and a client leaving closes the source."""
+    closed = threading.Event()
+    cut = threading.Event()
+    app = App(openapi_url=None, docs_url=None)
+
+    @app.get("/csv")
+    async def csv(_: Request):
+        async def rows():
+            yield "id,name\n"
+            for i in range(3):
+                yield f"{i},n{i}\n".encode()
+        return StreamingResponse(rows(), content_type="text/csv", headers={"X-Rows": "3"})
+
+    @app.get("/accepted")
+    async def accepted(_: Request):
+        async def one():
+            yield b"ok"
+        return Reply(StreamingResponse(one()), status=202, headers={"X-Via": "reply"})
+
+    @app.get("/large")
+    async def large(_: Request):
+        async def chunks():
+            for i in range(400):
+                yield bytes([i % 256]) * 16384
+        return StreamingResponse(chunks())
+
+    @app.get("/forever")
+    async def forever(_: Request):
+        async def ticks():
+            try:
+                while True:
+                    yield b"tick\n"
+                    await asyncio.sleep(0.01)
+            finally:
+                closed.set()
+        return StreamingResponse(ticks())
+
+    @app.get("/broken")
+    async def broken(_: Request):
+        async def fails():
+            try:
+                yield b"partial"
+                raise RuntimeError("database went away")
+            finally:
+                cut.set()
+        return StreamingResponse(fails())
+
+    @app.get("/wrong")
+    async def wrong(_: Request):
+        async def numbers():
+            yield b"a"
+            yield 42
+        return StreamingResponse(numbers())
+
+    with TestClient(app, workers=1) as client:
+        r = client.get("/csv")
+        check(r.status_code == 200 and r.text == "id,name\n0,n0\n1,n1\n2,n2\n",
+              f"a streamed CSV: {r.status_code} {r.text!r}")
+        check(r.headers.get("content-type") == "text/csv" and r.headers.get("x-rows") == "3",
+              f"its headers: {dict(r.headers)}")
+        r = client.get("/accepted")
+        check(r.status_code == 202 and r.headers.get("x-via") == "reply" and r.content == b"ok",
+              f"a Reply around a stream: {r.status_code} {dict(r.headers)}")
+
+        expected = b"".join(bytes([i % 256]) * 16384 for i in range(400))
+        got = bytearray()
+        with client.stream("GET", "/large") as response:
+            for piece in response.iter_bytes():
+                got.extend(piece)
+                if len(got) < 1 << 20:
+                    time.sleep(0.002)  # read slowly at first, so the buffer fills
+        check(bytes(got) == expected,
+              f"a slow reader lost chunks: {len(got)} of {len(expected)} bytes")
+
+        with client.stream("GET", "/forever") as response:
+            for _ in response.iter_bytes():
+                break
+        check(closed.wait(5), "the source was not closed when the client left")
+
+        r = client.get("/broken")
+        check(r.content == b"partial", f"a source that raises: {r.content!r}")
+        check(cut.wait(5), "a source that raised was not closed")
+        check(client.get("/wrong").content == b"a", "a chunk that is not bytes must end it")
+
+    try:
+        StreamingResponse([b"a", b"b"])
+        check(False, "a plain list was accepted as a source")
+    except TypeError:
+        pass
+
+
 def main() -> None:
     base, site = make_site()
     app = App(openapi_url=None, docs_url=None, mcp_url=None)
@@ -511,13 +721,20 @@ def main() -> None:
 
     for step in (cors_and_dotfiles, workers_are_not_needed, nested_mounts_keep_their_policies,
                  a_prefixed_mount_serves_its_index, routers_mount_files,
-                 precompressed_variants):
+                 precompressed_variants, handler_files):
         try:
             step(site)
             print(f"  {step.__name__}: ok")
         except Exception as exc:
             failures.append(f"{step.__name__} raised {type(exc).__name__}: {exc}")
             print(f"  {step.__name__}: ERROR")
+
+    try:
+        streamed_responses()
+        print("  streamed_responses: ok")
+    except Exception as exc:
+        failures.append(f"streamed_responses raised {type(exc).__name__}: {exc}")
+        print("  streamed_responses: ERROR")
 
     import shutil
 

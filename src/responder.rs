@@ -25,6 +25,9 @@ pub enum Body {
     /// instead would be wrong: holding a clone of it to watch would itself keep
     /// the channel open, so a finished stream would never terminate.
     Stream(mpsc::Receiver<Bytes>, oneshot::Sender<()>),
+    /// A file on disk, read and sent by the tokio side as a static mount's
+    /// files are, so it is never held whole in memory (I-158).
+    File(Box<crate::files::Chosen>),
 }
 
 /// Refuse a reply hyper would refuse later, while the error can still reach
@@ -186,7 +189,10 @@ impl Responder {
         if let Some(cancel) = &self.cancel {
             cancel.answer();
         }
-        if matches!(reply.body, Body::Full(_)) && !self.kept.load(Ordering::Relaxed) {
+        // A file is served without Python too, so it finishes the request
+        // like a whole body does.
+        if matches!(reply.body, Body::Full(_) | Body::File(_)) && !self.kept.load(Ordering::Relaxed)
+        {
             self.release_once();
         }
         // If the client went away the receiver is gone; that's not a Python error.
@@ -211,6 +217,39 @@ impl Responder {
             content_type: content_type.to_owned(),
             headers: headers.unwrap_or_default(),
             body: Body::Full(body.to_vec()),
+        })
+    }
+
+    /// Answer with the file at `path`. Status, length, ranges and validators
+    /// are decided from the file and the conditional headers passed here; a
+    /// missing file is a 404. `content_type` None guesses from the name.
+    #[pyo3(signature = (path, content_type = None, headers = None, if_none_match = None,
+                        if_modified_since = None, range = None, if_range = None))]
+    #[allow(clippy::too_many_arguments)]
+    fn send_file(
+        &self,
+        path: std::path::PathBuf,
+        content_type: Option<String>,
+        headers: Option<Vec<(String, String)>>,
+        if_none_match: Option<String>,
+        if_modified_since: Option<String>,
+        range: Option<String>,
+        if_range: Option<String>,
+    ) -> PyResult<()> {
+        self.deliver(Reply {
+            status: 200,
+            // Checked by `deliver` like any other content type; the file's own
+            // is guessed on the tokio side when this is empty.
+            content_type: content_type.clone().unwrap_or_default(),
+            headers: headers.unwrap_or_default(),
+            body: Body::File(Box::new(crate::files::Chosen {
+                path,
+                content_type,
+                if_none_match,
+                if_modified_since,
+                range,
+                if_range,
+            })),
         })
     }
 

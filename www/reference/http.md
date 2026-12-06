@@ -12,6 +12,10 @@ description: API reference for Request, Response, Reply, forms and uploads, Body
 
 ::: oxbrook.Reply
 
+::: oxbrook.File
+
+::: oxbrook.StreamingResponse
+
 ::: oxbrook.FormData
 
 ::: oxbrook.UploadFile

@@ -7,6 +7,15 @@ release does not; changes that break existing code are listed under
 
 ## Unreleased
 
+- **Added: `File` and `StreamingResponse`.** A handler returns
+  `File(path, filename=...)` to send a file it chose after its own checks,
+  such as a download behind `auth=`: the server streams it from disk with
+  `ETag`, `Last-Modified`, `304`, ranges and `HEAD`, as it does a static
+  file, and `Content-Disposition` carries any filename. A
+  `StreamingResponse(source)` sends an async iterable's chunks as they come,
+  waits for a slow client instead of buffering, and closes the source when
+  the client leaves. Both were previously possible only by reading the whole
+  body into memory.
 - **Added: `Stream(...)` names a streamed body's media types.**
   `body: BodyStream = Stream("multipart/form-data")` documents the request
   body as a form, so the documentation page sends one to a route that reads

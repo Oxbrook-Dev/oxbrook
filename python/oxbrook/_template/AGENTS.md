@@ -68,7 +68,9 @@ uv run oxbrook settings app.main:app       # list the settings and what is missi
    For headers or a status chosen at run time, return
    `Reply(value, status=..., headers={...})`. For an error,
    `raise HTTPError(404, "message for the client")`. Never put exception text
-   or internal detail in a response.
+   or internal detail in a response. To send a file, return
+   `File(path, filename=...)`; for a large generated body, return
+   `StreamingResponse(async_generator)`. Neither reads the body into memory.
 
 5. **Parameters:** a pydantic model argument is the JSON body; scalar
    arguments are path parameters if named in the path, query parameters

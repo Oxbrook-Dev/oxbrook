@@ -428,10 +428,17 @@ fn resolve(
     }
     if mount.precompressed {
         if let Some((encoding, file, meta)) = variant(mount, &resolved, &meta, asked) {
-            return respond(mount, file, &resolved, meta, asked, Some(encoding));
+            return respond(
+                Served::mount(mount),
+                file,
+                &resolved,
+                meta,
+                asked,
+                Some(encoding),
+            );
         }
     }
-    respond(mount, file, &resolved, meta, asked, None)
+    respond(Served::mount(mount), file, &resolved, meta, asked, None)
 }
 
 /// Codings a variant may be stored in, in the server's order of preference:
@@ -509,11 +516,78 @@ fn contained(root: &Path, target: &Path) -> Option<PathBuf> {
     Some(target.to_path_buf())
 }
 
+/// What differs between a file under a mount and one a handler chose.
+struct Served<'a> {
+    cache_control: Option<&'a HeaderValue>,
+    precompressed: bool,
+    /// The handler's content type, in place of the one guessed from the name.
+    content_type: Option<&'a str>,
+}
+
+impl<'a> Served<'a> {
+    fn mount(mount: &'a Mount) -> Self {
+        Self {
+            cache_control: mount.cache_control.as_ref(),
+            precompressed: mount.precompressed,
+            content_type: None,
+        }
+    }
+}
+
+/// A file a handler chose to answer with, after its own checks: a download
+/// behind `auth=`, an export written to disk. The request headers it depends
+/// on were read by Python from the request, so serving the common reply
+/// copies nothing out of every request in case one turns out to be a file.
+pub struct Chosen {
+    pub path: PathBuf,
+    pub content_type: Option<String>,
+    pub if_none_match: Option<String>,
+    pub if_modified_since: Option<String>,
+    pub range: Option<String>,
+    pub if_range: Option<String>,
+}
+
+/// Answer with a file a handler chose, with the validators, ranges and
+/// streaming a mount's files get. A path that is not a readable regular file
+/// is a 404, as under a mount: the handler named it, but the client is not
+/// told why it is missing.
+pub async fn send(chosen: Chosen, head: bool) -> Response<Out> {
+    let outcome = tokio::task::spawn_blocking(move || {
+        let asked = Asked {
+            if_none_match: chosen.if_none_match,
+            if_modified_since: chosen.if_modified_since,
+            range: chosen.range,
+            if_range: chosen.if_range,
+            accept_encoding: None,
+            wants_html: false,
+            head,
+        };
+        let file = std::fs::File::open(&chosen.path).ok()?;
+        let meta = file.metadata().ok().filter(|meta| meta.is_file())?;
+        let served = Served {
+            cache_control: None,
+            precompressed: false,
+            content_type: chosen.content_type.as_deref(),
+        };
+        Some(respond(served, file, &chosen.path, meta, &asked, None))
+    })
+    .await;
+    match outcome {
+        Ok(Some(Outcome::Ready(response))) => response,
+        Ok(Some(Outcome::Stream {
+            builder,
+            file,
+            length,
+        })) => stream(builder, file, length),
+        _ => not_found(),
+    }
+}
+
 /// `path` names the file the client asked for, which sets the content type;
 /// `file` and `meta` are the bytes sent, which are a precompressed variant's
 /// when `encoding` says so, and set the validators and the length.
 fn respond(
-    mount: &Mount,
+    served: Served<'_>,
     mut file: std::fs::File,
     path: &Path,
     meta: std::fs::Metadata,
@@ -536,13 +610,13 @@ fn respond(
         .header(ETAG, &etag)
         .header(LAST_MODIFIED, &last_modified)
         .header(ACCEPT_RANGES, "bytes");
-    if let Some(cache) = &mount.cache_control {
+    if let Some(cache) = served.cache_control {
         builder = builder.header(CACHE_CONTROL, cache.clone());
     }
     // On every answer from such a mount, whichever file was sent: a cache
     // must not hand the identity answer to a client that compresses, or the
     // other way round. The ETags already differ, being the files' own.
-    if mount.precompressed {
+    if served.precompressed {
         builder = builder.header(VARY, "Accept-Encoding");
     }
     if let Some(encoding) = encoding {
@@ -575,7 +649,10 @@ fn respond(
         );
     }
 
-    builder = builder.header(CONTENT_TYPE, content_type(path));
+    builder = match served.content_type {
+        Some(given) => builder.header(CONTENT_TYPE, given),
+        None => builder.header(CONTENT_TYPE, content_type(path)),
+    };
 
     // A Range is honoured only when If-Range, if sent, still names this file.
     let range_applies = asked

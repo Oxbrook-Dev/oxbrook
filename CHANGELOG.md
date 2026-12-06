@@ -7,6 +7,12 @@ release does not; changes that break existing code are listed under
 
 ## Unreleased
 
+- **Added: `Stream(...)` names a streamed body's media types.**
+  `body: BodyStream = Stream("multipart/form-data")` documents the request
+  body as a form, so the documentation page sends one to a route that reads
+  `body.parts()`, and answers `415` to any other content type before the
+  handler runs. A `BodyStream` without it is still documented as
+  `application/octet-stream`.
 - **Added: `status=` and `responses=` on routes.** `@app.post("/notes",
   status=201)` sends a plain return value with that status and documents it
   as the success response; `responses={404: "No such note"}` documents the

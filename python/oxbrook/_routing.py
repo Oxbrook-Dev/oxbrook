@@ -26,9 +26,10 @@ from typing import Any
 
 from . import _blocking
 from ._auth import UNSET as _UNSET
-from ._bodies import BodyStream
+from ._bodies import BodyStream, Stream
 from ._depends import Depends
 from ._depends import bind as bind_dependencies
+from ._errors import HTTPError
 from ._forms import Form, has_files
 from ._middleware import Reply
 from ._response import Response
@@ -99,6 +100,8 @@ class RouteInfo:
     """(argument, model) for a pydantic model bound from a form body."""
     stream: str | None = None
     """The argument that receives a `BodyStream`, which makes the route stream."""
+    stream_types: Any = None
+    """The `Stream(...)` marker that declared the stream's media types, if any."""
     dependencies: dict[str, Any] = field(default_factory=dict)
     response_model: Any = None
     status: int | None = None
@@ -340,8 +343,16 @@ def bind_form(fn: Callable[..., Any], name: str, model: Any, marker: Form) -> Ca
     return handler
 
 
-def bind_stream(fn: Callable[..., Any], name: str) -> Callable[..., Any]:
+def bind_stream(fn: Callable[..., Any], name: str, marker: Any = None) -> Callable[..., Any]:
     async def handler(request, **params):
+        if marker is not None:
+            content_type = request.header("content-type")
+            if not marker.accepts(content_type):
+                # Before a byte of the body is read: the route said what it
+                # takes, so no handler has to check it again.
+                raise HTTPError(
+                    415, f"This route takes {' or '.join(marker.media_types)}"
+                )
         params[name] = request.stream()
         return await fn(request, **params)
 
@@ -374,6 +385,7 @@ def _build_target(
     slot: Any = None,
     enums: dict[str, Any] | None = None,
     status: int | None = None,
+    stream_types: Any = None,
 ) -> Callable[..., Any]:
     """Layer body validation and dependency resolution around the handler.
 
@@ -390,7 +402,7 @@ def _build_target(
     elif form is not None:
         target = bind_form(target, *form)
     elif stream is not None:
-        target = bind_stream(target, stream)
+        target = bind_stream(target, stream, stream_types)
     return target if not dependencies else bind_dependencies(target, dependencies)
 
 
@@ -502,6 +514,7 @@ def build_route(
     body: tuple[str, Any] | None = None
     form: tuple[str, Any, Form] | None = None
     stream: str | None = None
+    stream_types: Stream | None = None
     dependencies: dict[str, Depends] = {}
     for name, param in accepted.items():
         if name in set(names):
@@ -520,7 +533,20 @@ def build_route(
                     f"{where}: handler declares more than one body; a request has one"
                 )
             stream = name
+            if isinstance(param.default, Stream):
+                stream_types = param.default
+            elif param.default is not _EMPTY:
+                raise TypeError(
+                    f"{where}: {name!r} is a BodyStream, whose only default is a "
+                    f"Stream(...) naming its media types"
+                )
             continue
+
+        if isinstance(param.default, Stream):
+            raise TypeError(
+                f"{where}: Stream(...) declares a streamed body, so {name!r} must be "
+                f"annotated BodyStream"
+            )
 
         if isinstance(param.default, Form):
             if not is_model(annotation):
@@ -629,11 +655,13 @@ def build_route(
         path=path,
         fn=fn,
         target=_build_target(fn, body, form, stream, dependencies, slot,
-                             {p.name: p.enum for p in params if p.enum is not None}, status),
+                             {p.name: p.enum for p in params if p.enum is not None}, status,
+                             stream_types),
         params=params,
         body=body,
         form=None if form is None else form[:2],
         stream=stream,
+        stream_types=stream_types,
         dependencies=dependencies,
         response_model=response_model,
         status=status,

@@ -37,7 +37,7 @@ and a handler still reading gets `HTTPError(400)`.
 or the file ever being held whole:
 
     @app.post("/uploads")
-    async def upload(request: Request, body: BodyStream):
+    async def upload(request: Request, body: BodyStream = Stream("multipart/form-data")):
         async for part in body.parts():
             if part.filename is None:
                 fields[part.name] = await part.text()
@@ -54,6 +54,45 @@ from ._errors import HTTPError
 
 #: Mirrors the constants in src/body.rs.
 _DATA, _PENDING, _END, _FAILED = 0, 1, 2, 3
+
+
+class Stream:
+    """Declares the media types a streamed body arrives as.
+
+        async def upload(_: Request, body: BodyStream = Stream("multipart/form-data")):
+            async for part in body.parts():
+                ...
+
+    The OpenAPI document gives the request body those media types, so the
+    documentation page sends a form to a route that reads `body.parts()`
+    rather than raw bytes. A request with any other `Content-Type`, or none,
+    is answered `415` before the handler runs. Without it a streamed body is
+    documented as `application/octet-stream` and any content type is let in.
+    """
+
+    __slots__ = ("media_types",)
+
+    def __init__(self, *media_types: str) -> None:
+        if not media_types:
+            raise ValueError("Stream() needs at least one media type, such as 'text/csv'")
+        for media in media_types:
+            if not isinstance(media, str) or media.count("/") != 1 or ";" in media \
+                    or not all(media.split("/")) or media != media.strip():
+                raise ValueError(
+                    f"{media!r} is not a media type: write it as type/subtype, such as "
+                    f"'multipart/form-data', without parameters"
+                )
+        self.media_types = tuple(m.lower() for m in media_types)
+
+    def accepts(self, content_type: str | None) -> bool:
+        """Whether a request's `Content-Type` is one of the declared types,
+        compared without its parameters and case."""
+        if not content_type:
+            return False
+        return content_type.split(";", 1)[0].strip().lower() in self.media_types
+
+    def __repr__(self) -> str:
+        return f"Stream({', '.join(map(repr, self.media_types))})"
 
 
 class BodyStream:

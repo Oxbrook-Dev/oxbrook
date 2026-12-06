@@ -20,6 +20,8 @@ description: API reference for Request, Response, Reply, forms and uploads, Body
 
 ::: oxbrook.BodyStream
 
+::: oxbrook.Stream
+
 ::: oxbrook.Part
 
 ::: oxbrook.CORS

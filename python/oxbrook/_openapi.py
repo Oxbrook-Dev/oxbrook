@@ -190,10 +190,15 @@ def _operation(route: RouteInfo, components: dict[str, Any], operation_id: str) 
         }
 
     if route.stream is not None:
+        media_types = ("application/octet-stream",) if route.stream_types is None \
+            else route.stream_types.media_types
         op["requestBody"] = {
             "required": True,
             "content": {
-                "application/octet-stream": {"schema": {"type": "string", "format": "binary"}}
+                # A multipart body is an object of parts; anything else is bytes.
+                media: {"schema": {"type": "object"} if media.startswith("multipart/")
+                        else {"type": "string", "format": "binary"}}
+                for media in media_types
             },
         }
 

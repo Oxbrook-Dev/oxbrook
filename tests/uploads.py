@@ -35,7 +35,7 @@ import sys
 import time
 
 from openapi_spec_validator import validate
-from oxbrook import App, BodyStream, Form, HTTPError, Request, Router, UploadFile
+from oxbrook import App, BodyStream, Form, HTTPError, Request, Router, Stream, UploadFile
 from oxbrook.testing import TestClient
 from pydantic import BaseModel
 
@@ -136,7 +136,7 @@ async def twice(request: Request, body: BodyStream):
 
 
 @app.post("/parts")
-async def parts(request: Request, body: BodyStream):
+async def parts(request: Request, body: BodyStream = Stream("multipart/form-data")):
     seen_parts, slow = [], request.header("x-slow") is not None
     async for part in body.parts(max_parts=int(request.header("x-max-parts") or 1000)):
         entry = {"name": part.name, "filename": part.filename,
@@ -157,6 +157,11 @@ async def parts(request: Request, body: BodyStream):
             entry.update(bytes=size, sha=digest.hexdigest(), chunks=count)
         seen_parts.append(entry)
     return seen_parts
+
+
+@app.post("/ingest")
+async def ingest(_: Request, body: BodyStream = Stream("text/csv", "application/x-ndjson")):
+    return {"bytes": sum([len(chunk) async for chunk in body])}
 
 
 @app.post("/parts-stale")
@@ -375,7 +380,49 @@ def openapi_describes_bodies(client: TestClient) -> None:
           == ["multipart/form-data"], "a form with a file is not documented as multipart")
     check(list(document["paths"]["/upload"]["put"]["requestBody"]["content"])
           == ["application/octet-stream"], "a streaming body is not documented as binary")
+    # A stream that declares its media types is documented as them: a route
+    # reading parts() used to be documented as octet-stream, so the docs
+    # page sent raw bytes and the route answered 415.
+    parts_body = document["paths"]["/parts"]["post"]["requestBody"]["content"]
+    check(list(parts_body) == ["multipart/form-data"],
+          f"Stream('multipart/form-data') is documented as {list(parts_body)}")
+    check(parts_body.get("multipart/form-data", {}).get("schema", {}).get("type") == "object",
+          f"a multipart stream's schema is {parts_body}")
+    check(list(document["paths"]["/ingest"]["post"]["requestBody"]["content"])
+          == ["text/csv", "application/x-ndjson"], "a stream's second media type is missing")
     validate(document)
+
+
+def streams_refuse_other_media_types(client: TestClient) -> None:
+    """A declared stream refuses another content type with 415, before the
+    handler runs, rather than leaving each handler to check."""
+    r = client.post("/parts", content=b"{}", headers={"content-type": "application/json"})
+    check(r.status_code == 415, f"a JSON body to a multipart stream answered {r.status_code}")
+    check(client.post("/ingest", content=b"a,b\n",
+                      headers={"content-type": "text/csv; charset=utf-8"}).json()
+          == {"bytes": 4}, "a declared media type with parameters was refused")
+    check(client.post("/ingest", content=b"{}\n",
+                      headers={"content-type": "Application/X-NDJSON"}).status_code == 200,
+          "media types were compared case-sensitively")
+    check(client.post("/ingest", content=b"x").status_code == 415,
+          "a body with no content type reached a stream that declares one")
+    for label, make in [("an empty media type", lambda: Stream("")),
+                        ("a media type without a slash", lambda: Stream("csv")),
+                        ("a media type with parameters", lambda: Stream("text/csv; q=1"))]:
+        try:
+            make()
+            check(False, f"{label} was accepted")
+        except ValueError:
+            pass
+    bad = App()
+    try:
+        @bad.post("/x")
+        async def h(_: Request, body: bytes = Stream("text/csv")):
+            return {}
+
+        check(False, "Stream() on an argument that is not a BodyStream was accepted")
+    except TypeError:
+        pass
 
 
 # ---------------------------------------------------------------------------
@@ -615,7 +662,8 @@ def main() -> None:
 
     with TestClient(app, workers=2, max_body=256 * MB, timeout=60) as client:
         for step in (forms_parse, forms_bind, forms_refuse_what_they_cannot_read,
-                     openapi_describes_bodies, streams_arrive_intact,
+                     openapi_describes_bodies, streams_refuse_other_media_types,
+                     streams_arrive_intact,
                      slow_reader_is_backpressured, nothing_is_read_before_asked,
                      two_reads_at_once_both_finish, parts_stream,
                      parts_refuse_what_they_cannot_read):

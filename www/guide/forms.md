@@ -156,8 +156,10 @@ form's other fields. `body.parts()` parses that as it arrives, so each file can
 go to disk chunk by chunk:
 
 ```python
+from oxbrook import BodyStream, Stream
+
 @app.post("/uploads")
-async def upload(request: Request, body: BodyStream):
+async def upload(request: Request, body: BodyStream = Stream("multipart/form-data")):
     fields, stored = {}, []
     async for part in body.parts():
         if part.filename is None:
@@ -169,6 +171,13 @@ async def upload(request: Request, body: BodyStream):
         stored.append(part.filename)
     return {"fields": fields, "stored": stored}
 ```
+
+`Stream("multipart/form-data")` says what the body is. The OpenAPI document
+describes it as a form, so the documentation page sends one, and a request
+with another `Content-Type` is answered `415` before the handler runs.
+`Stream()` takes any media types, such as `Stream("text/csv",
+"application/x-ndjson")` for a streamed import; a `BodyStream` without one is
+documented as `application/octet-stream` and lets any content type in.
 
 | `Part` | |
 |---|---|

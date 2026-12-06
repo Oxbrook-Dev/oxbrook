@@ -79,11 +79,17 @@ def _scalar(tool: str, param: Any, value: Any) -> Any:
         )
     choices = None if param.choices is None else [str(c) for c in param.choices]
     try:
-        coerced = coerce_param(param.kind, choices, raw)
+        coerced = coerce_param(param.kind, choices, raw, param.bounds_spec())
     except ValueError as exc:
         raise CapabilityError(f"{tool}: argument {param.name!r}: {exc}") from None
     build = _BUILD.get(param.kind)
     return coerced if build is None else build(coerced)
+
+
+#: A parameter bound and the JSON Schema keyword that states it.
+_KEYWORD = {"ge": "minimum", "gt": "exclusiveMinimum", "le": "maximum",
+            "lt": "exclusiveMaximum", "min_length": "minLength", "max_length": "maxLength",
+            "pattern": "pattern"}
 
 
 def _plain(value: Any) -> Any:
@@ -97,12 +103,16 @@ def _param_schema(param) -> dict[str, Any]:
     schema: dict[str, Any] = dict(_SCALAR_SCHEMA[param.kind])
     if param.choices is not None:
         schema["enum"] = list(param.choices)
+    for key, value in (param.bounds or {}).items():
+        schema[_KEYWORD[key]] = value
     if param.repeated:
         schema = {"type": "array", "items": schema}
     if param.optional:
         schema = {"anyOf": [schema, {"type": "null"}]}
     if param.presence == "omit":
         schema["default"] = _plain(param.default)
+    if param.description:
+        schema["description"] = param.description
     return schema
 
 

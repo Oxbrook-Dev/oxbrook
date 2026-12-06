@@ -88,22 +88,44 @@ individually.
 
 ## Constraints
 
-A path or query parameter is coerced from its type alone. Bounds and patterns
-written beside the type, as in `Annotated[int, Field(ge=1, le=100)]`, would not
-be checked, so they are refused at registration rather than silently ignored:
-a handler that declared `ge=1` and was handed `0` would be worse than one that
-never claimed the bound. Check the value in the handler:
+Bounds and patterns go beside the type, in `Annotated`, with pydantic's
+`Field` or the `annotated_types` markers:
 
 ```python
+from typing import Annotated
+from pydantic import Field
+
 @app.get("/tickets")
-async def tickets(_: Request, limit: int = 50):
-    if not 1 <= limit <= 100:
-        raise HTTPError(422, "limit must be from 1 to 100")
+async def tickets(
+    _: Request,
+    limit: Annotated[int, Field(ge=1, le=100, description="Page size")] = 50,
+    code: Annotated[str, Field(pattern="^[A-Z]{3}$")] | None = None,
+):
     ...
 ```
 
-or take the values in a pydantic body model, where every constraint is
-validated.
+```
+GET /tickets?limit=0     ->  422  Input should be greater than or equal to 1
+GET /tickets?code=abc    ->  422  String should match pattern '^[A-Z]{3}$'
+```
+
+They are checked in Rust with the rest of coercion, so a value outside them is
+a `422` before Python is woken, with the error type and message pydantic gives
+the same constraint on a body field. They appear in OpenAPI and in a tool's
+schema (`minimum`, `maxLength`, `pattern`, and `description` from
+`Field(description=...)`), and a tool call's arguments are held to them too.
+
+| constraint | on |
+|---|---|
+| `ge`, `gt`, `le`, `lt` | `int`, `float` |
+| `min_length`, `max_length` (characters) | `str` |
+| `pattern` (matched anywhere unless anchored, as pydantic matches) | `str` |
+
+On a `list[...]` parameter, constrain the items:
+`list[Annotated[str, Field(max_length=20)]]`. Anything else in `Annotated` —
+`multiple_of`, a length on a number, a constraint on the list itself, a
+default inside `Field(...)` — is refused at registration rather than accepted
+and ignored; check it in the handler.
 
 ## Cost
 

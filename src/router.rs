@@ -144,6 +144,130 @@ pub struct ParamSpec {
     /// The only values accepted, for `Literal[...]` and `Enum` parameters, as
     /// the canonical text of each: compared after coercion, so `03` is `3`.
     choices: Option<Vec<String>>,
+    /// `ge`, `le`, `max_length`, `pattern` and the rest, checked after
+    /// coercion. Python allows each only on the kinds it applies to.
+    bounds: Option<Bounds>,
+}
+
+/// (ge, gt, le, lt, min_length, max_length, pattern) from the Python side.
+pub type BoundsTuple = (
+    Option<f64>,
+    Option<f64>,
+    Option<f64>,
+    Option<f64>,
+    Option<usize>,
+    Option<usize>,
+    Option<String>,
+);
+
+pub struct Bounds {
+    ge: Option<f64>,
+    gt: Option<f64>,
+    le: Option<f64>,
+    lt: Option<f64>,
+    min_length: Option<usize>,
+    max_length: Option<usize>,
+    /// The source, for the error message, and the compiled form.
+    pattern: Option<(String, regex::Regex)>,
+}
+
+impl Bounds {
+    fn build(spec: &BoundsTuple) -> Result<Self, String> {
+        let (ge, gt, le, lt, min_length, max_length, pattern) = spec.clone();
+        let pattern = match pattern {
+            Some(source) => {
+                let compiled = regex::Regex::new(&source)
+                    .map_err(|e| format!("pattern {source:?} does not compile: {e}"))?;
+                Some((source, compiled))
+            }
+            None => None,
+        };
+        Ok(Self {
+            ge,
+            gt,
+            le,
+            lt,
+            min_length,
+            max_length,
+            pattern,
+        })
+    }
+
+    /// The first bound `value` breaks, as (pydantic's error type, message).
+    fn check(&self, value: &ParamValue) -> Option<(&'static str, String)> {
+        match value {
+            ParamValue::Int(v) => self.check_number(*v as f64),
+            ParamValue::Float(v) => self.check_number(*v),
+            ParamValue::Str(v) => self.check_text(v),
+            _ => None,
+        }
+    }
+
+    fn check_number(&self, v: f64) -> Option<(&'static str, String)> {
+        if let Some(b) = self.ge.filter(|b| v < *b) {
+            return Some((
+                "greater_than_equal",
+                format!("Input should be greater than or equal to {}", number(b)),
+            ));
+        }
+        if let Some(b) = self.gt.filter(|b| v <= *b) {
+            return Some((
+                "greater_than",
+                format!("Input should be greater than {}", number(b)),
+            ));
+        }
+        if let Some(b) = self.le.filter(|b| v > *b) {
+            return Some((
+                "less_than_equal",
+                format!("Input should be less than or equal to {}", number(b)),
+            ));
+        }
+        if let Some(b) = self.lt.filter(|b| v >= *b) {
+            return Some((
+                "less_than",
+                format!("Input should be less than {}", number(b)),
+            ));
+        }
+        None
+    }
+
+    fn check_text(&self, v: &str) -> Option<(&'static str, String)> {
+        // Characters, as pydantic counts them, not bytes.
+        let length = v.chars().count();
+        if let Some(n) = self.min_length.filter(|n| length < *n) {
+            let s = if n == 1 { "" } else { "s" };
+            return Some((
+                "string_too_short",
+                format!("String should have at least {n} character{s}"),
+            ));
+        }
+        if let Some(n) = self.max_length.filter(|n| length > *n) {
+            let s = if n == 1 { "" } else { "s" };
+            return Some((
+                "string_too_long",
+                format!("String should have at most {n} character{s}"),
+            ));
+        }
+        if let Some((source, compiled)) = &self.pattern {
+            // Unanchored, as pydantic matches: `^` and `$` anchor when written.
+            if !compiled.is_match(v) {
+                return Some((
+                    "string_pattern_mismatch",
+                    format!("String should match pattern '{source}'"),
+                ));
+            }
+        }
+        None
+    }
+}
+
+/// A bound as pydantic prints it: `1`, not `1.0`, for a whole number.
+fn number(v: f64) -> String {
+    if v.fract() == 0.0 && v.abs() < 1e15 {
+        format!("{}", v as i64)
+    } else {
+        format!("{v}")
+    }
 }
 
 pub struct RouteSpec {
@@ -214,8 +338,16 @@ pub struct Matched {
     pub file: Option<String>,
 }
 
-/// (name, type, source, presence, repeated, choices) from the Python side.
-pub type SpecTuple = (String, String, String, String, bool, Option<Vec<String>>);
+/// (name, type, source, presence, repeated, choices, bounds) from the Python side.
+pub type SpecTuple = (
+    String,
+    String,
+    String,
+    String,
+    bool,
+    Option<Vec<String>>,
+    Option<BoundsTuple>,
+);
 
 /// (method, path, params, websocket, gated, body, cancellable), where `body`
 /// is "collect", "stream" or "defer".
@@ -255,7 +387,7 @@ impl Router {
                 cancellable: *cancellable,
                 mount: None,
             };
-            for (name, kind, source, presence, repeated, choices) in params {
+            for (name, kind, source, presence, repeated, choices, bounds) in params {
                 let kind = ParamKind::parse(kind)
                     .ok_or_else(|| format!("unsupported parameter type {kind:?} for {name:?}"))?;
                 let source = Source::parse(source)
@@ -270,6 +402,11 @@ impl Router {
                     presence,
                     repeated: *repeated,
                     choices: choices.clone(),
+                    bounds: bounds
+                        .as_ref()
+                        .map(Bounds::build)
+                        .transpose()
+                        .map_err(|e| format!("{name:?} on {path}: {e}"))?,
                 });
             }
             specs.push(spec);
@@ -474,6 +611,15 @@ fn decode_path(raw: &str) -> Cow<'_, str> {
 
 fn coerce(raw: &str, param: &ParamSpec) -> Result<ParamValue, ParamError> {
     let value = coerce_kind(raw, param)?;
+    if let Some((error_type, msg)) = param.bounds.as_ref().and_then(|b| b.check(&value)) {
+        return Err(ParamError {
+            source: param.source.label(),
+            name: param.name.clone(),
+            error_type,
+            msg,
+            input: Some(raw.to_owned()),
+        });
+    }
     let Some(choices) = &param.choices else {
         return Ok(value);
     };
@@ -511,11 +657,13 @@ fn one_of(choices: &[String]) -> String {
 /// for a UUID, date or datetime its canonical text, which the caller builds
 /// the object from. Raises `ValueError` with the message a 422 would carry.
 #[pyfunction]
+#[pyo3(signature = (kind, choices, raw, bounds=None))]
 pub fn coerce_param(
     py: Python<'_>,
     kind: &str,
     choices: Option<Vec<String>>,
     raw: &str,
+    bounds: Option<BoundsTuple>,
 ) -> PyResult<Py<PyAny>> {
     let kind = ParamKind::parse(kind)
         .ok_or_else(|| PyValueError::new_err(format!("unsupported parameter type {kind:?}")))?;
@@ -526,6 +674,11 @@ pub fn coerce_param(
         presence: Presence::Required,
         repeated: false,
         choices,
+        bounds: bounds
+            .as_ref()
+            .map(Bounds::build)
+            .transpose()
+            .map_err(PyValueError::new_err)?,
     };
     let value = coerce(raw, &spec).map_err(|e| PyValueError::new_err(e.msg))?;
     Ok(match value {
@@ -538,6 +691,13 @@ pub fn coerce_param(
         ParamValue::Bool(v) => v.into_pyobject(py)?.to_owned().into_any().unbind(),
         _ => py.None(),
     })
+}
+
+/// Why `pattern` would not compile in the engine that runs it, or None: asked
+/// at registration, so a bad pattern fails at the decorator, not at startup.
+#[pyfunction]
+pub fn pattern_error(pattern: &str) -> Option<String> {
+    regex::Regex::new(pattern).err().map(|e| e.to_string())
 }
 
 fn coerce_kind(raw: &str, param: &ParamSpec) -> Result<ParamValue, ParamError> {

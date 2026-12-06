@@ -86,6 +86,12 @@ def _register_model(model: Any, components: dict[str, Any]) -> dict[str, str]:
     return {"$ref": _REF_TEMPLATE.format(model=name)}
 
 
+#: A parameter bound and the JSON Schema keyword that states it.
+_KEYWORD = {"ge": "minimum", "gt": "exclusiveMinimum", "le": "maximum",
+            "lt": "exclusiveMaximum", "min_length": "minLength", "max_length": "maxLength",
+            "pattern": "pattern"}
+
+
 def _plain(value: Any) -> Any:
     """A default as JSON states it: an Enum member is its value."""
     if isinstance(value, list):
@@ -97,6 +103,8 @@ def _parameter(param, components: dict[str, Any]) -> dict[str, Any]:
     schema: dict[str, Any] = dict(_SCALAR_SCHEMA[param.kind])
     if param.choices is not None:
         schema["enum"] = list(param.choices)
+    for key, value in (param.bounds or {}).items():
+        schema[_KEYWORD[key]] = value
     if param.repeated:
         schema = {"type": "array", "items": schema}
     if param.optional:
@@ -104,12 +112,15 @@ def _parameter(param, components: dict[str, Any]) -> dict[str, Any]:
     if param.presence == "omit":
         schema["default"] = _plain(param.default)
 
-    return {
+    entry = {
         "name": param.name,
         "in": param.source,
         "required": param.source == "path" or param.presence == "required",
         "schema": schema,
     }
+    if param.description:
+        entry["description"] = param.description
+    return entry
 
 
 def _problem(description: str, components: dict[str, Any]) -> dict[str, Any]:

@@ -37,12 +37,15 @@ release does not; changes that break existing code are listed under
   as `request.state.settings` instead of a module-level instance imported by
   name, which no test could replace. A test builds its own app with
   `create_app(AppSettings(...))`; the configuration guide shows the pattern.
-- **Breaking: constraints on a path or query parameter are refused.** A
-  parameter annotated `Annotated[int, Field(ge=1, le=100)]` used to register
-  with its constraints ignored, so the handler received values it declared
-  impossible and OpenAPI showed a bare integer. It is now a `TypeError` at
-  registration, naming the parameter. Drop the `Annotated[...]` and check the
-  value in the handler; constraints on pydantic body models are unaffected.
+- **Added: constraints on path and query parameters.** `ge`, `gt`, `le`,
+  `lt`, `min_length`, `max_length` and `pattern` in `Annotated[...]`, from
+  `Field(...)` or `annotated_types`, are checked in Rust (a `422` with
+  pydantic's error type and message), shown in OpenAPI and tool schemas, and
+  applied to tool calls. They used to be accepted and ignored.
+- **Breaking: other `Annotated` metadata on a path or query parameter is
+  refused.** `multiple_of`, a length on a number, a constraint on a list
+  itself or a default inside `Field(...)` raises `TypeError` at registration
+  instead of registering and doing nothing.
 - **Docs: repository files are linked.** Pages that named an example or a
   test by its path in the repository now link it on GitHub at the release's
   tag, and the steps that needed a clone of the repository (`make up`) say so

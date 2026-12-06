@@ -79,11 +79,25 @@ class ParamInfo:
     """The only values allowed, for `Literal[...]` and `Enum` parameters."""
     enum: Any = None
     """The `Enum` class a validated value is turned into, if any."""
+    bounds: dict[str, Any] | None = None
+    """`ge`, `max_length`, `pattern` and the rest, from `Annotated[...]`."""
+    description: str | None = None
+    """From `Field(description=...)`, for OpenAPI and tool schemas."""
 
-    def as_spec(self) -> tuple[str, str, str, str, bool, list[str] | None]:
+    def bounds_spec(self) -> tuple | None:
+        """The bounds as Rust takes them: (ge, gt, le, lt, min, max, pattern)."""
+        b = self.bounds
+        if not b:
+            return None
+        ge, gt, le, lt = (None if b.get(k) is None else float(b[k])
+                          for k in ("ge", "gt", "le", "lt"))
+        return (ge, gt, le, lt, b.get("min_length"), b.get("max_length"), b.get("pattern"))
+
+    def as_spec(self) -> tuple:
         """The tuple the Rust router expects."""
         choices = None if self.choices is None else [str(c) for c in self.choices]
-        return (self.name, self.kind, self.source, self.presence, self.repeated, choices)
+        return (self.name, self.kind, self.source, self.presence, self.repeated, choices,
+                self.bounds_spec())
 
 
 @dataclass(slots=True)
@@ -180,21 +194,80 @@ def _metadata(annotation: Any) -> tuple:
     return tuple(m for arg in typing.get_args(annotation) for m in _metadata(arg))
 
 
-def _refuse_metadata(where: str, kind: str, name: str, annotation: Any) -> None:
-    """Path and query parameters are coerced in Rust from the type alone, so
-    a constraint beside the type would register and never run: a handler
-    declared `ge=1` would be handed 0. Refused until such constraints are
-    enforced, rather than believed."""
+#: annotated_types class name -> the bound it sets, and the kinds it fits.
+_BOUNDS = {"Ge": ("ge", "number"), "Gt": ("gt", "number"), "Le": ("le", "number"),
+           "Lt": ("lt", "number"), "MinLen": ("min_length", "text"),
+           "MaxLen": ("max_length", "text")}
+_FITS = {"number": ("int", "float"), "text": ("str",)}
+
+
+def _wraps_list(annotation: Any) -> bool:
+    """Whether an `Annotated[...]` sits around a list, where its constraints
+    would be about the list rather than each value."""
+    if typing.get_origin(annotation) is typing.Annotated:
+        inner, _ = _unwrap_optional(typing.get_args(annotation)[0])
+        if typing.get_origin(inner) is list:
+            return True
+        return _wraps_list(typing.get_args(annotation)[0])
+    return any(_wraps_list(arg) for arg in typing.get_args(annotation))
+
+
+def _constraints(where: str, source: str, name: str, annotation: Any, kind: str,
+                 choices: Any) -> tuple[dict | None, str | None]:
+    """The bounds and description in a parameter's `Annotated[...]` metadata.
+
+    Rust checks the bounds with the rest of coercion, for a URL and for a tool
+    call's argument alike. Anything that would register and not be enforced
+    is refused here instead: a handler declared `multiple_of=2` and handed 3
+    is worse than one that never claimed it.
+    """
     found = _metadata(annotation)
-    if found:
-        # A pydantic Field's repr is long; its constraints alone say enough.
-        shown = ", ".join(repr(c) for m in found for c in (getattr(m, "metadata", None) or [m]))
-        raise TypeError(
-            f"{where}: {kind} parameter {name!r} is Annotated with {shown}, which is "
-            f"not enforced on a {kind} parameter. Drop the Annotated[...] and check the "
-            f"value in the handler, raising HTTPError(422, ...), or take the values in "
-            f"a pydantic body model, where constraints are validated"
+    if not found:
+        return None, None
+
+    def refuse(what: str) -> TypeError:
+        return TypeError(
+            f"{where}: {source} parameter {name!r} has {what}, which a {source} parameter "
+            f"cannot enforce. It takes ge, gt, le and lt on an int or float, and "
+            f"min_length, max_length and pattern on a str, from Field(...) or "
+            f"annotated_types; check anything else in the handler"
         )
+
+    if _wraps_list(annotation):
+        raise refuse("a constraint on the list itself (constrain the items: list[Annotated[...]])")
+    bounds: dict[str, Any] = {}
+    description = None
+    for meta in found:
+        items = [meta]
+        if HAVE_PYDANTIC and type(meta).__name__ == "FieldInfo":
+            from pydantic_core import PydanticUndefined
+
+            if meta.default is not PydanticUndefined or meta.default_factory is not None:
+                raise refuse("a default inside Field(...) (give it as the parameter's default)")
+            if meta.alias is not None or meta.json_schema_extra is not None:
+                raise refuse("an alias or json_schema_extra")
+            description = meta.description or description
+            items = list(meta.metadata)
+        for item in items:
+            label = type(item).__name__
+            if label in _BOUNDS:
+                key, fits = _BOUNDS[label]
+                if kind not in _FITS[fits] or choices is not None:
+                    raise refuse(f"{key}= on a {kind if choices is None else 'Literal or Enum'}")
+                bounds[key] = getattr(item, key)
+            elif label == "_PydanticGeneralMetadata" and set(vars(item)) == {"pattern"}:
+                if kind != "str" or choices is not None:
+                    raise refuse("pattern= on a value that is not a str")
+                pattern = item.pattern
+                from ._core import pattern_error
+
+                problem = pattern_error(pattern) if isinstance(pattern, str) else "not a str"
+                if problem is not None:
+                    raise TypeError(f"{where}: pattern {pattern!r} for {name!r}: {problem}")
+                bounds["pattern"] = pattern
+            else:
+                raise refuse(repr(item))
+    return bounds or None, description
 
 
 def _kind(annotation: Any, where: str, name: str) -> tuple[str, tuple | None, Any] | None:
@@ -489,7 +562,6 @@ def build_route(
     params: list[ParamInfo] = []
     for name, is_wildcard in declared:
         annotation = hints.get(name, str)
-        _refuse_metadata(where, "path", name, extras.get(name))
         if is_wildcard and annotation is not str:
             raise TypeError(
                 f"{where}: wildcard parameter {name!r} captures the rest of the "
@@ -504,9 +576,10 @@ def build_route(
                 f"a Literal or an Enum"
             )
         kind, choices, cls = found
+        bounds, description = _constraints(where, "path", name, extras.get(name), kind, choices)
         params.append(
             ParamInfo(name, kind, "path", "required", annotation=annotation,
-                      choices=choices, enum=cls)
+                      choices=choices, enum=cls, bounds=bounds, description=description)
         )
 
     # Anything left is a query parameter, the body if it is a pydantic model,
@@ -587,7 +660,6 @@ def build_route(
                 f"Use one of: {', '.join(t.__name__ for t in _SUPPORTED)}"
             )
 
-        _refuse_metadata(where, "query", name, extras.get(name))
         base, optional = _unwrap_optional(annotation)
         base, repeated = _unwrap_list(base)
         found = _kind(base, where, name)
@@ -604,6 +676,7 @@ def build_route(
                 f"{', '.join(t.__name__ for t in _SUPPORTED)}, a Literal, an Enum{extra}"
             )
         kind, choices, cls = found
+        bounds, description = _constraints(where, "query", name, extras.get(name), kind, choices)
 
         if param.default is not _EMPTY:
             # Leave it out of the kwargs and let Python apply the default.
@@ -625,6 +698,8 @@ def build_route(
                 repeated=repeated,
                 choices=choices,
                 enum=cls,
+                bounds=bounds,
+                description=description,
             )
         )
 

@@ -112,52 +112,41 @@ def registration_checks() -> list[str]:
         async def h(_: Request, q: dict):
             return {}
 
-    # Constraints in `Annotated` used to register and be ignored: ?limit=0
-    # reached a handler declared `ge=1`, and OpenAPI showed a bare integer.
-    from typing import Annotated
+    # Constraints are enforced now (constraints_checks); what is still refused
+    # is metadata that would register and do nothing, or that cannot apply.
+    import datetime as dt
+    from typing import Annotated, Literal
 
+    import annotated_types as at
     from pydantic import Field
 
-    def constrained():
-        bad = App()
+    def refused(annotation, default=None):
+        def declare():
+            bad = App()
 
-        @bad.get("/x")
-        async def h(_: Request, limit: Annotated[int, Field(ge=1, le=100)] = 50):
-            return {}
+            @bad.get("/x")
+            async def h(_: Request, v: annotation = default):
+                return {}
+        return declare
 
-    def constrained_optional():
-        bad = App()
-
-        @bad.get("/x")
-        async def h(_: Request, limit: Annotated[int, Field(ge=1)] | None = None):
-            return {}
-
-    def constrained_list():
-        bad = App()
-
-        @bad.get("/x")
-        async def h(_: Request, tag: list[Annotated[str, Field(max_length=5)]]):
-            return {}
-
-    def constrained_path():
-        bad = App()
-
-        @bad.get("/x/{n}")
-        async def h(_: Request, n: Annotated[int, Field(ge=1)]):
-            return {}
-
-    for label, fn in [("unannotated query param", unannotated),
-                      ("unsupported query type", unsupported),
-                      ("constrained query param", constrained),
-                      ("constrained optional query param", constrained_optional),
-                      ("constrained list items", constrained_list),
-                      ("constrained path param", constrained_path)]:
+    cases = [("unannotated query param", unannotated),
+             ("unsupported query type", unsupported),
+             ("multiple_of, which is not enforced", refused(Annotated[int, Field(multiple_of=2)])),
+             ("a length on an int", refused(Annotated[int, Field(max_length=3)])),
+             ("a bound on a str", refused(Annotated[str, Field(ge=1)])),
+             ("a bound on a date", refused(Annotated[dt.date, at.Gt(1)])),
+             ("a constraint on the list itself",
+              refused(Annotated[list[int], Field(max_length=3)], [])),
+             ("a default inside Field", refused(Annotated[int, Field(default=3)])),
+             ("a pattern that does not compile", refused(Annotated[str, Field(pattern="(")])),
+             ("a constraint on a Literal",
+              refused(Annotated[Literal["a", "b"], Field(max_length=3)]))]
+    for label, fn in cases:
         try:
             fn()
             failures.append(f"{label}: no error raised")
-        except TypeError as e:
-            if label.startswith("constrained") and "not enforced" not in str(e):
-                failures.append(f"{label}: the error does not say why: {e}")
+        except TypeError:
+            pass
         except Exception as e:
             failures.append(f"{label}: raised {type(e).__name__}: {e}")
     return failures
@@ -283,8 +272,96 @@ def choices_checks() -> list[str]:
     return failures
 
 
+def constraints_checks() -> list[str]:
+    """`ge`, `gt`, `le`, `lt`, `min_length`, `max_length` and `pattern` on a
+    path or query parameter, checked in Rust with the rest of coercion, shown
+    in OpenAPI and tool schemas, and applied to tool calls. They used to be
+    ignored (I-159), then refused."""
+    from typing import Annotated
+
+    import annotated_types as at
+    from oxbrook.testing import TestClient
+    from pydantic import Field
+
+    limits = App()
+
+    @limits.get("/page", tool=True)
+    async def page(_: Request,
+                   limit: Annotated[int, Field(ge=1, le=100, description="Page size")] = 50,
+                   ratio: Annotated[float, at.Gt(0), at.Lt(1)] | None = None,
+                   code: Annotated[str, Field(min_length=2, max_length=4,
+                                              pattern="^[A-Z]+$")] | None = None,
+                   tag: list[Annotated[str, Field(max_length=3)]] = []):  # noqa: B006
+        return {"limit": limit, "ratio": ratio, "code": code, "tag": tag}
+
+    @limits.get("/users/{user_id}")
+    async def user(_: Request, user_id: Annotated[int, Field(gt=0)]):
+        return {"id": user_id}
+
+    failures: list[str] = []
+
+    def want(cond: bool, msg: str) -> None:
+        if not cond:
+            failures.append(msg)
+
+    with TestClient(limits) as client:
+        want(client.get("/page").json()["limit"] == 50, "a constrained default broke")
+        got = client.get("/page?limit=100&ratio=0.5&code=AB&tag=abc&tag=x").json()
+        want(got == {"limit": 100, "ratio": 0.5, "code": "AB", "tag": ["abc", "x"]},
+             f"values inside the bounds: {got}")
+        for query, kind, words in [
+            ("limit=0", "greater_than_equal", "greater than or equal to 1"),
+            ("limit=101", "less_than_equal", "less than or equal to 100"),
+            ("ratio=0", "greater_than", "greater than 0"),
+            ("ratio=1", "less_than", "less than 1"),
+            ("code=A", "string_too_short", "at least 2 characters"),
+            ("code=ABCDE", "string_too_long", "at most 4 characters"),
+            ("code=ab", "string_pattern_mismatch", "^[A-Z]+$"),
+            ("tag=abcd", "string_too_long", "at most 3 characters"),
+        ]:
+            r = client.get(f"/page?{query}")
+            want(r.status_code == 422, f"?{query} answered {r.status_code}")
+            if r.status_code == 422:
+                error = r.json()["errors"][0]
+                want(error["type"] == kind and words in error["msg"],
+                     f"?{query}: {error}")
+        # Characters, not bytes, as pydantic counts them.
+        want(client.get("/page?tag=%C3%A9%C3%A9%C3%A9").status_code == 200,
+             "max_length counted bytes")
+        want(client.get("/users/0").status_code == 422, "a path bound was not enforced")
+        want(client.get("/users/5").json() == {"id": 5}, "a path bound refused 5")
+
+        doc = client.get("/openapi.json").json()
+        params = {p["name"]: p for p in doc["paths"]["/page"]["get"]["parameters"]}
+        want(params["limit"]["schema"] == {"type": "integer", "minimum": 1, "maximum": 100,
+                                           "default": 50}, f"limit: {params['limit']}")
+        want(params["limit"].get("description") == "Page size",
+             f"a Field description is not documented: {params['limit']}")
+        want(params["ratio"]["schema"]["anyOf"][0] == {"type": "number",
+                                                       "exclusiveMinimum": 0,
+                                                       "exclusiveMaximum": 1},
+             f"ratio: {params['ratio']}")
+        want(params["code"]["schema"]["anyOf"][0] == {"type": "string", "minLength": 2,
+                                                      "maxLength": 4, "pattern": "^[A-Z]+$"},
+             f"code: {params['code']}")
+        want(params["tag"]["schema"]["items"] == {"type": "string", "maxLength": 3},
+             f"tag: {params['tag']}")
+
+        tools = {t["name"]: t for t in client.mcp("tools/list", {})["tools"]}
+        schema = tools["page"]["inputSchema"]["properties"]
+        want(schema["limit"].get("maximum") == 100, f"tool schema: {schema['limit']}")
+        want(client.call_tool("page", {"limit": 7})["limit"] == 7, "a tool call in bounds")
+        for arguments in ({"limit": 0}, {"code": "ab"}, {"tag": ["abcd"]}):
+            try:
+                client.call_tool("page", arguments)
+                failures.append(f"a tool call with {arguments} was accepted")
+            except RuntimeError:
+                pass
+    return failures
+
+
 def main() -> None:
-    failures = registration_checks() + choices_checks()
+    failures = registration_checks() + choices_checks() + constraints_checks()
     print(f"registration and choices checks: {'PASS' if not failures else 'FAIL'}")
 
     threading.Thread(target=lambda: app.run(port=PORT), daemon=True).start()

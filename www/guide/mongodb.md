@@ -14,7 +14,7 @@ pip install pymongo
 ```python
 from contextlib import asynccontextmanager
 
-from oxbrook import App, Depends, HTTPError, Reply, Request
+from oxbrook import App, Depends, HTTPError, Request
 from pymongo import AsyncMongoClient
 from pymongo.errors import DuplicateKeyError
 
@@ -41,10 +41,10 @@ async def duplicate(request, exc):
 async def notes(request: Request):
     return await request.state.db.notes.find().to_list(50)
 
-@app.post("/notes")
+@app.post("/notes", status=201)
 async def create(request: Request, note: NoteIn, session = Depends(transaction)):
     result = await request.state.db.notes.insert_one(note.model_dump(), session=session)
-    return Reply({"id": result.inserted_id}, status=201)
+    return {"id": result.inserted_id}
 ```
 
 ## One client per worker loop

@@ -25,7 +25,7 @@ from datetime import UTC, datetime
 from typing import Annotated
 
 from bson import ObjectId
-from oxbrook import App, Depends, HTTPError, Reply, Request
+from oxbrook import App, Depends, HTTPError, Request
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 from pymongo import AsyncMongoClient, ReturnDocument
 from pymongo.errors import DuplicateKeyError
@@ -138,7 +138,7 @@ async def get_note(request: Request, note_id: str) -> Note:
     return Note.model_validate(doc)
 
 
-@app.post("/notes")
+@app.post("/notes", status=201)
 async def create_note(request: Request, note: NoteIn, session=Depends(transaction)):
     db = request.state.db
     doc = {**note.model_dump(), "created_at": now()}
@@ -148,7 +148,7 @@ async def create_note(request: Request, note: NoteIn, session=Depends(transactio
         {"note": result.inserted_id, "action": "created", "at": doc["created_at"]},
         session=session,
     )
-    return Reply(Note.model_validate({**doc, "_id": result.inserted_id}), status=201)
+    return Note.model_validate({**doc, "_id": result.inserted_id})
 
 
 @app.patch("/notes/{note_id}")

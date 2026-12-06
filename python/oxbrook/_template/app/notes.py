@@ -7,7 +7,7 @@ Replace it with a database when that matters; the routes stay the same.
 from itertools import count
 from threading import Lock
 
-from oxbrook import HTTPError, Reply, Request, Router
+from oxbrook import HTTPError, Request, Router
 from pydantic import BaseModel, Field
 
 
@@ -74,13 +74,13 @@ async def list_notes(request: Request):
     return request.state.notes.all()
 
 
-@router.post("")
+@router.post("", status=201)
 async def create_note(request: Request, note: NoteIn):
     """Create a note and return it with its id."""
-    return Reply(request.state.notes.add(note), status=201)
+    return request.state.notes.add(note)
 
 
-@router.get("/{note_id}", tool=True)
+@router.get("/{note_id}", tool=True, responses={404: "No such note"})
 async def get_note(request: Request, note_id: int):
     """Read one note by its id."""
     note = request.state.notes.get(note_id)
@@ -89,7 +89,7 @@ async def get_note(request: Request, note_id: int):
     return note
 
 
-@router.put("/{note_id}")
+@router.put("/{note_id}", responses={404: "No such note"})
 async def replace_note(request: Request, note_id: int, note: NoteIn):
     """Replace a note's title and body."""
     stored = request.state.notes.replace(note_id, note)
@@ -98,7 +98,7 @@ async def replace_note(request: Request, note_id: int, note: NoteIn):
     return stored
 
 
-@router.delete("/{note_id}")
+@router.delete("/{note_id}", responses={404: "No such note"})
 async def delete_note(request: Request, note_id: int):
     """Delete a note. Answers 204 with no body."""
     if not request.state.notes.remove(note_id):

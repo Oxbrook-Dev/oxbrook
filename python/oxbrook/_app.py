@@ -252,6 +252,8 @@ class App:
         blocking: bool = False,
         auth: Any = UNSET,
         rate_limit: Any = UNSET,
+        status: int | None = None,
+        responses: dict[int, str] | None = None,
     ):
         """Register a route.
 
@@ -276,6 +278,17 @@ class App:
         cannot be interrupted, so a client that leaves frees the loop but not
         the thread.
 
+        `status` is the status a plain return value gets, and the success
+        status the OpenAPI document gives: `status=201` on a create, so the
+        handler returns the new object rather than a `Reply`. A `Reply` or
+        `Response` the handler returns keeps its own. Without it, a value is
+        `200`, and `None` is `204`, as a handler annotated `-> None` is
+        documented. `responses` documents what else the route answers, as
+        `{404: "No such note"}`: every error body is problem details, so a
+        description is all a status needs. `401`, `403`, `422` and `429` are
+        documented without it, where `auth=`, parameters and rate limits make
+        them possible.
+
         `tool=True` also exposes it to agents over MCP. Opt-in on purpose:
         every route being agent-callable by default would mean an
         administrative delete endpoint is agent-callable by default.
@@ -299,7 +312,7 @@ class App:
             # time, rather than on the first request.
             route = build_route(fn, method, path, tool=tool,
                                 cancel_on_disconnect=cancel_on_disconnect,
-                                blocking=blocking)
+                                blocking=blocking, status=status, responses=responses)
             route.auth = auth
             route.rate_limit = None if rate_limit is UNSET else rate_limit
             self._add(route)
@@ -350,25 +363,31 @@ class App:
         self.routes.append(route)
 
     def get(self, path: str, tool: bool = False, *, cancel_on_disconnect: bool = True,
-            blocking: bool = False, auth: Any = UNSET, rate_limit: Any = UNSET):
+            blocking: bool = False, auth: Any = UNSET, rate_limit: Any = UNSET,
+            status: int | None = None, responses: dict[int, str] | None = None):
         """Register a GET route. The arguments are `route`'s."""
         return self.route("GET", path, tool=tool,
                           cancel_on_disconnect=cancel_on_disconnect, blocking=blocking,
-                          auth=auth, rate_limit=rate_limit)
+                          auth=auth, rate_limit=rate_limit, status=status,
+                          responses=responses)
 
     def post(self, path: str, tool: bool = False, *, cancel_on_disconnect: bool = True,
-            blocking: bool = False, auth: Any = UNSET, rate_limit: Any = UNSET):
+            blocking: bool = False, auth: Any = UNSET, rate_limit: Any = UNSET,
+            status: int | None = None, responses: dict[int, str] | None = None):
         """Register a POST route. The arguments are `route`'s."""
         return self.route("POST", path, tool=tool,
                           cancel_on_disconnect=cancel_on_disconnect, blocking=blocking,
-                          auth=auth, rate_limit=rate_limit)
+                          auth=auth, rate_limit=rate_limit, status=status,
+                          responses=responses)
 
     def put(self, path: str, tool: bool = False, *, cancel_on_disconnect: bool = True,
-            blocking: bool = False, auth: Any = UNSET, rate_limit: Any = UNSET):
+            blocking: bool = False, auth: Any = UNSET, rate_limit: Any = UNSET,
+            status: int | None = None, responses: dict[int, str] | None = None):
         """Register a PUT route. The arguments are `route`'s."""
         return self.route("PUT", path, tool=tool,
                           cancel_on_disconnect=cancel_on_disconnect, blocking=blocking,
-                          auth=auth, rate_limit=rate_limit)
+                          auth=auth, rate_limit=rate_limit, status=status,
+                          responses=responses)
 
     def static(
         self,
@@ -436,18 +455,22 @@ class App:
         self.mounts.append(mount)
 
     def patch(self, path: str, tool: bool = False, *, cancel_on_disconnect: bool = True,
-            blocking: bool = False, auth: Any = UNSET, rate_limit: Any = UNSET):
+            blocking: bool = False, auth: Any = UNSET, rate_limit: Any = UNSET,
+            status: int | None = None, responses: dict[int, str] | None = None):
         """Register a PATCH route. The arguments are `route`'s."""
         return self.route("PATCH", path, tool=tool,
                           cancel_on_disconnect=cancel_on_disconnect, blocking=blocking,
-                          auth=auth, rate_limit=rate_limit)
+                          auth=auth, rate_limit=rate_limit, status=status,
+                          responses=responses)
 
     def delete(self, path: str, tool: bool = False, *, cancel_on_disconnect: bool = True,
-            blocking: bool = False, auth: Any = UNSET, rate_limit: Any = UNSET):
+            blocking: bool = False, auth: Any = UNSET, rate_limit: Any = UNSET,
+            status: int | None = None, responses: dict[int, str] | None = None):
         """Register a DELETE route. The arguments are `route`'s."""
         return self.route("DELETE", path, tool=tool,
                           cancel_on_disconnect=cancel_on_disconnect, blocking=blocking,
-                          auth=auth, rate_limit=rate_limit)
+                          auth=auth, rate_limit=rate_limit, status=status,
+                          responses=responses)
 
     def include(self, router: Router, prefix: str = "") -> None:
         """Mount a router's routes, under `prefix` if given.
@@ -790,7 +813,7 @@ class App:
         server, which makes it usable for client generation in CI.
         """
         return _openapi.build(self.routes, self.title, self.version, self.description,
-                              default_auth=self.auth)
+                              default_auth=self.auth, rate_limited=self.rate_limit is not None)
 
     def _register_mcp(self) -> None:
         """Add the agent endpoint, unless it was turned off."""

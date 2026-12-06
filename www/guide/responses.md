@@ -45,6 +45,32 @@ Values that are already plain JSON are encoded in Rust without building a
 Python string. Anything the table above had to convert takes pydantic's
 encoder, which is also native code.
 
+## Status and documented errors
+
+A route that answers something other than `200` says so on its decorator:
+
+```python
+@app.post("/notes", status=201, responses={409: "A note with that title exists"})
+async def create_note(_: Request, note: NoteIn) -> Note:
+    if await exists(note.title):
+        raise HTTPError(409, "A note with that title exists")
+    return await save(note)
+```
+
+`status` is what a plain return value is sent with, and the success status in
+the OpenAPI document. `responses` lists the other statuses the route can
+answer, each documented as problem details with its description. A handler
+annotated `-> None` is documented as `204`. `401`, `403`, `422` and `429`
+appear on their own wherever `auth=`, parameters or a body, and a rate limit
+make them possible.
+
+A `Reply` or `Response` returned by the handler keeps its own status, for a
+status decided at run time:
+
+```python
+return Reply(note, status=200 if existed else 201)
+```
+
 ## Explicit responses
 
 Return a `Response` when you need a specific status code, a content type that

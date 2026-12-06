@@ -30,6 +30,8 @@ from ._bodies import BodyStream
 from ._depends import Depends
 from ._depends import bind as bind_dependencies
 from ._forms import Form, has_files
+from ._middleware import Reply
+from ._response import Response
 from ._schema import (
     HAVE_PYDANTIC,
     RequestValidationError,
@@ -37,6 +39,7 @@ from ._schema import (
     is_model,
     validation_body,
 )
+from ._sse import SSE
 
 # Matches {name} and {*name}. Deliberately strict: an unbalanced or oddly named
 # placeholder should be a clear error, not a route that silently never matches.
@@ -98,6 +101,12 @@ class RouteInfo:
     """The argument that receives a `BodyStream`, which makes the route stream."""
     dependencies: dict[str, Any] = field(default_factory=dict)
     response_model: Any = None
+    status: int | None = None
+    """`status=`: the status a bare return value gets."""
+    responses: dict[int, str] = field(default_factory=dict)
+    """`responses=`: the error statuses the route answers, and why."""
+    returns_none: bool = False
+    """Annotated `-> None`, so documented as 204."""
     summary: str = ""
     description: str = ""
     websocket: bool = False
@@ -211,6 +220,40 @@ def _kind(annotation: Any, where: str, name: str) -> tuple[str, tuple | None, An
         f"{where}: {name!r} is annotated {getattr(annotation, '__name__', annotation)!r}; "
         f"a Literal or Enum parameter needs values that are all strings or all integers"
     )
+
+
+def check_answers(status: Any, responses: Any, where: str) -> dict[int, str]:
+    """Validate a route's `status=` and `responses=` at the decorator."""
+    if status is not None and (type(status) is not int or not 200 <= status <= 299):
+        raise ValueError(f"{where}: status must be a 2xx status as an int, not {status!r}")
+    if responses is None:
+        return {}
+    if not isinstance(responses, dict):
+        raise TypeError(f"{where}: responses must be a dict of status to description")
+    for code, why in responses.items():
+        if type(code) is not int or not 300 <= code <= 599:
+            raise ValueError(
+                f"{where}: responses lists what else the route answers, as 3xx-5xx "
+                f"statuses; {code!r} is not one (the success status is status=)"
+            )
+        if not isinstance(why, str):
+            raise TypeError(f"{where}: responses[{code}] must be a description, not {why!r}")
+    return dict(responses)
+
+
+def bind_status(fn: Callable[..., Any], status: int) -> Callable[..., Any]:
+    """Give a bare return value the route's `status=`. A `Reply` or `Response`
+    already says what it answers, and an `SSE` stream has its own status."""
+
+    async def handler(*args, **params):
+        result = await fn(*args, **params)
+        if isinstance(result, Reply | Response | SSE):
+            return result
+        return Reply(result, status=status)
+
+    handler.__name__ = getattr(fn, "__name__", "handler")
+    handler.__qualname__ = getattr(fn, "__qualname__", "handler")
+    return handler
 
 
 def bind_enums(fn: Callable[..., Any], enums: dict[str, Any]) -> Callable[..., Any]:
@@ -330,6 +373,7 @@ def _build_target(
     dependencies: dict,
     slot: Any = None,
     enums: dict[str, Any] | None = None,
+    status: int | None = None,
 ) -> Callable[..., Any]:
     """Layer body validation and dependency resolution around the handler.
 
@@ -337,6 +381,8 @@ def _build_target(
     resource still tears it down when the body turns out to be invalid.
     """
     target = fn if slot is None else _blocking_shim(fn, slot)
+    if status is not None:
+        target = bind_status(target, status)
     if enums:
         target = bind_enums(target, enums)
     if body is not None:
@@ -356,8 +402,11 @@ def build_route(
     tool: bool = False,
     cancel_on_disconnect: bool = True,
     blocking: bool = False,
+    status: int | None = None,
+    responses: dict[int, str] | None = None,
 ) -> RouteInfo:
     where = f"{'WEBSOCKET' if websocket else method} {path} -> {getattr(fn, '__qualname__', fn)}"
+    responses = check_answers(status, responses, where)
 
     coroutine = inspect.iscoroutinefunction(fn)
     if blocking and websocket:
@@ -565,6 +614,7 @@ def build_route(
         )
 
     response_model = hints.get("return")
+    returns_none = "return" in hints and response_model in (None, type(None))
     if not is_model(response_model):
         response_model = None
 
@@ -579,13 +629,16 @@ def build_route(
         path=path,
         fn=fn,
         target=_build_target(fn, body, form, stream, dependencies, slot,
-                             {p.name: p.enum for p in params if p.enum is not None}),
+                             {p.name: p.enum for p in params if p.enum is not None}, status),
         params=params,
         body=body,
         form=None if form is None else form[:2],
         stream=stream,
         dependencies=dependencies,
         response_model=response_model,
+        status=status,
+        responses=responses,
+        returns_none=returns_none,
         summary=summary.strip().replace("\n", " "),
         description=description.strip(),
         websocket=websocket,

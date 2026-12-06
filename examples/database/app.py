@@ -23,7 +23,7 @@ import os
 from contextlib import asynccontextmanager
 
 import asyncpg
-from oxbrook import App, Depends, HTTPError, Reply, Request
+from oxbrook import App, Depends, HTTPError, Request
 from pydantic import BaseModel, Field
 
 DATABASE_URL = os.environ.get(
@@ -106,14 +106,14 @@ async def get_note(_: Request, note_id: int, db=Depends(connection)):
     return dict(row)
 
 
-@app.post("/notes")
+@app.post("/notes", status=201)
 async def create_note(_: Request, note: NoteIn, db=Depends(transaction)):
     row = await db.fetchrow(
         f"insert into notes (title, body) values ($1, $2) returning {COLUMNS}",
         note.title,
         note.body,
     )
-    return Reply(dict(row), status=201)
+    return dict(row)
 
 
 @app.patch("/notes/{note_id}")

@@ -153,8 +153,90 @@ def document_checks(doc: dict) -> list[str]:
     return failures
 
 
+def status_checks() -> list[str]:
+    """What a route answers: `status=` for a bare return value and the
+    documented success code, `responses=` for its errors, 204 for `-> None`,
+    and 429 wherever a rate limit applies. Every operation used to be `200`
+    with only the 401/403/422 the framework adds itself."""
+    from oxbrook import RateLimit, Reply
+    from oxbrook.testing import TestClient
+
+    failures: list[str] = []
+
+    def want(cond: bool, msg: str) -> None:
+        if not cond:
+            failures.append(msg)
+
+    answers = App(rate_limit=RateLimit("1000/minute"))
+    items = Router(prefix="/items")
+
+    @answers.post("/notes", status=201, responses={409: "A note with that title exists"})
+    async def create(_: Request, body: UserIn) -> UserOut:
+        return UserOut(id=1, name=body.name, age=body.age)
+
+    @answers.get("/notes/{note_id}", responses={404: "No such note"})
+    async def read(_: Request, note_id: int):
+        return {"id": note_id}
+
+    @answers.delete("/notes/{note_id}")
+    async def remove(_: Request, note_id: int) -> None:
+        return None
+
+    @answers.post("/jobs", status=202)
+    async def enqueue(_: Request):
+        return Reply({"queued": True}, status=200)   # an explicit Reply wins
+
+    @items.put("/{item_id}", status=201, responses={404: "No such item"})
+    async def put_item(_: Request, item_id: int):
+        return {"id": item_id}
+
+    answers.include(items)
+
+    for label, kwargs in [("status=301", {"status": 301}), ("status='201'", {"status": "201"}),
+                          ("responses={200: ...}", {"responses": {200: "ok"}}),
+                          ("responses={404: 1}", {"responses": {404: 1}})]:
+        bad = App()
+        try:
+            @bad.get("/x", **kwargs)
+            async def h(_: Request):
+                return {}
+
+            failures.append(f"{label} was accepted")
+        except (TypeError, ValueError):
+            pass
+
+    with TestClient(answers) as client:
+        r = client.post("/notes", json={"name": "ada", "age": 36})
+        want(r.status_code == 201, f"status=201 answered {r.status_code}")
+        want(r.json()["name"] == "ada", f"status=201 lost the body: {r.text}")
+        want(client.post("/jobs").status_code == 200, "status= overrode an explicit Reply")
+        want(client.put("/items/3").status_code == 201, "a router route ignored status=")
+        want(client.delete("/notes/1").status_code == 204, "-> None was not 204")
+        doc = client.get("/openapi.json").json()
+
+    paths = doc["paths"]
+    created = paths["/notes"]["post"]["responses"]
+    want("201" in created and "200" not in created, f"create documents {sorted(created)}")
+    want("content" in created.get("201", {}), "the 201 lost its response model")
+    want(created.get("409", {}).get("description") == "A note with that title exists",
+         f"409: {created.get('409')}")
+    read_responses = paths["/notes/{note_id}"]["get"]["responses"]
+    want("404" in read_responses and "200" in read_responses,
+         f"read documents {sorted(read_responses)}")
+    removed = paths["/notes/{note_id}"]["delete"]["responses"]
+    want("204" in removed and "content" not in removed["204"],
+         f"delete documents {removed}")
+    want(sorted(paths["/items/{item_id}"]["put"]["responses"]) == ["201", "404", "422", "429"],
+         f"a router route documents {sorted(paths['/items/{item_id}']['put']['responses'])}")
+    limited = paths["/notes"]["post"]["responses"].get("429", {})
+    want("Retry-After" in limited.get("headers", {}), f"429 without Retry-After: {limited}")
+    plain_doc = app.openapi()["paths"]["/plain"]["get"]["responses"]
+    want("429" not in plain_doc, "429 documented where no limit applies")
+    return failures
+
+
 def main() -> None:
-    failures = document_checks(app.openapi())
+    failures = document_checks(app.openapi()) + status_checks()
     print(f"document checks: {'PASS' if not failures else 'FAIL'}")
 
     off = App(openapi_url=None, docs_url=None)

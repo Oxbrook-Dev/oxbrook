@@ -61,6 +61,8 @@ class _Declared:
     auth: Any = UNSET
     rate_limit: Any = UNSET
     recheck: float | None = None
+    status: int | None = None
+    responses: dict[int, str] | None = None
 
 
 def _join(base: str, prefix: str) -> str:
@@ -127,7 +129,8 @@ class Router:
         # Fails at the decorator, like a route on the app, rather than at the
         # distant `include` call.
         build_route(declared.fn, declared.method, full, websocket=declared.websocket,
-                    tool=declared.tool, blocking=declared.blocking)
+                    tool=declared.tool, blocking=declared.blocking, status=declared.status,
+                    responses=declared.responses)
         shape = route_shape(full)
         for other in self._declared:
             if other.method == declared.method and route_shape(self.prefix + other.path) == shape:
@@ -147,6 +150,8 @@ class Router:
         blocking: bool = False,
         auth: Any = UNSET,
         rate_limit: Any = UNSET,
+        status: int | None = None,
+        responses: dict[int, str] | None = None,
     ):
         """Register a route. See `App.route`."""
         method = method.upper()
@@ -156,46 +161,56 @@ class Router:
         def decorator(fn):
             self._declare(
                 _Declared(method, path, fn, tool, False, None, cancel_on_disconnect, blocking,
-                          auth, rate_limit)
+                          auth, rate_limit, status=status, responses=responses)
             )
             return fn
 
         return decorator
 
     def get(self, path: str, tool: bool = False, *, cancel_on_disconnect: bool = True,
-            blocking: bool = False, auth: Any = UNSET, rate_limit: Any = UNSET):
+            blocking: bool = False, auth: Any = UNSET, rate_limit: Any = UNSET,
+            status: int | None = None, responses: dict[int, str] | None = None):
         """Register a GET route. The arguments are `route`'s."""
         return self.route("GET", path, tool=tool,
                           cancel_on_disconnect=cancel_on_disconnect, blocking=blocking,
-                          auth=auth, rate_limit=rate_limit)
+                          auth=auth, rate_limit=rate_limit, status=status,
+                          responses=responses)
 
     def post(self, path: str, tool: bool = False, *, cancel_on_disconnect: bool = True,
-            blocking: bool = False, auth: Any = UNSET, rate_limit: Any = UNSET):
+            blocking: bool = False, auth: Any = UNSET, rate_limit: Any = UNSET,
+            status: int | None = None, responses: dict[int, str] | None = None):
         """Register a POST route. The arguments are `route`'s."""
         return self.route("POST", path, tool=tool,
                           cancel_on_disconnect=cancel_on_disconnect, blocking=blocking,
-                          auth=auth, rate_limit=rate_limit)
+                          auth=auth, rate_limit=rate_limit, status=status,
+                          responses=responses)
 
     def put(self, path: str, tool: bool = False, *, cancel_on_disconnect: bool = True,
-            blocking: bool = False, auth: Any = UNSET, rate_limit: Any = UNSET):
+            blocking: bool = False, auth: Any = UNSET, rate_limit: Any = UNSET,
+            status: int | None = None, responses: dict[int, str] | None = None):
         """Register a PUT route. The arguments are `route`'s."""
         return self.route("PUT", path, tool=tool,
                           cancel_on_disconnect=cancel_on_disconnect, blocking=blocking,
-                          auth=auth, rate_limit=rate_limit)
+                          auth=auth, rate_limit=rate_limit, status=status,
+                          responses=responses)
 
     def patch(self, path: str, tool: bool = False, *, cancel_on_disconnect: bool = True,
-            blocking: bool = False, auth: Any = UNSET, rate_limit: Any = UNSET):
+            blocking: bool = False, auth: Any = UNSET, rate_limit: Any = UNSET,
+            status: int | None = None, responses: dict[int, str] | None = None):
         """Register a PATCH route. The arguments are `route`'s."""
         return self.route("PATCH", path, tool=tool,
                           cancel_on_disconnect=cancel_on_disconnect, blocking=blocking,
-                          auth=auth, rate_limit=rate_limit)
+                          auth=auth, rate_limit=rate_limit, status=status,
+                          responses=responses)
 
     def delete(self, path: str, tool: bool = False, *, cancel_on_disconnect: bool = True,
-            blocking: bool = False, auth: Any = UNSET, rate_limit: Any = UNSET):
+            blocking: bool = False, auth: Any = UNSET, rate_limit: Any = UNSET,
+            status: int | None = None, responses: dict[int, str] | None = None):
         """Register a DELETE route. The arguments are `route`'s."""
         return self.route("DELETE", path, tool=tool,
                           cancel_on_disconnect=cancel_on_disconnect, blocking=blocking,
-                          auth=auth, rate_limit=rate_limit)
+                          auth=auth, rate_limit=rate_limit, status=status,
+                          responses=responses)
 
     def websocket(self, path: str, authorize: Any = None, *, blocking: bool = False,
                   auth: Any = UNSET, rate_limit: Any = UNSET, recheck: float | None = None):
@@ -317,6 +332,8 @@ class Router:
                 tool=declared.tool,
                 cancel_on_disconnect=declared.cancel_on_disconnect,
                 blocking=declared.blocking,
+                status=declared.status,
+                responses=declared.responses,
             )
             if declared.authorize is not None:
                 route.authorizer = make_gate(declared.authorize)

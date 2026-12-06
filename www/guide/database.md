@@ -10,7 +10,7 @@ migrations, is in [`examples/database/`](repo:examples/database/).
 from contextlib import asynccontextmanager
 
 import asyncpg
-from oxbrook import App, Depends, HTTPError, Reply, Request
+from oxbrook import App, Depends, HTTPError, Request
 
 @asynccontextmanager
 async def worker_lifespan(app):
@@ -38,13 +38,13 @@ async def duplicate(request, exc):
 async def notes(_: Request, db = Depends(connection)):
     return await db.fetch("select id, title, created_at from notes")
 
-@app.post("/notes")
+@app.post("/notes", status=201)
 async def create(_: Request, note: NoteIn, db = Depends(transaction)):
     row = await db.fetchrow(
         "insert into notes (title) values ($1) returning id, title, created_at",
         note.title,
     )
-    return Reply(row, status=201)
+    return row
 ```
 
 ## Choosing a driver

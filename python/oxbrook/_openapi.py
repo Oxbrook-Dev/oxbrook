@@ -197,12 +197,16 @@ def _operation(route: RouteInfo, components: dict[str, Any], operation_id: str) 
             },
         }
 
+    success = route.status or (204 if route.returns_none else 200)
     ok: dict[str, Any] = {"description": "Successful Response"}
-    if route.response_model is not None:
+    if route.response_model is not None and success != 204:
         ok["content"] = {
             "application/json": {"schema": _register_model(route.response_model, components)}
         }
-    op["responses"]["200"] = ok
+    op["responses"][str(success)] = ok
+
+    for code, why in sorted(route.responses.items()):
+        op["responses"][str(code)] = _problem(why, components)
 
     # Anything with a parameter or a body can fail validation, and the shape is
     # the same in both cases.
@@ -219,6 +223,18 @@ def _operation(route: RouteInfo, components: dict[str, Any], operation_id: str) 
         components.setdefault("ValidationProblem", _VALIDATION_PROBLEM_SCHEMA)
 
     return op
+
+
+def _limited(op: dict[str, Any], components: dict[str, Any]) -> None:
+    """The `429` a rate limit can answer, with the header that says when to retry."""
+    response = _problem("Too Many Requests", components)
+    response["headers"] = {
+        "Retry-After": {
+            "description": "Seconds until a request would be allowed",
+            "schema": {"type": "integer"},
+        }
+    }
+    op["responses"].setdefault("429", response)
 
 
 def _operation_ids(routes: list[RouteInfo]) -> dict[int, str]:
@@ -257,6 +273,7 @@ def build(
     version: str,
     description: str = "",
     default_auth: Any = None,
+    rate_limited: bool = False,
 ) -> dict[str, Any]:
     components: dict[str, Any] = {}
     paths: dict[str, Any] = {}
@@ -270,6 +287,8 @@ def build(
         entry = paths.setdefault(_openapi_path(route.path), {})
         operation = _operation(route, components, ids[id(route)])
         _secure(operation, route, default_auth, schemes, components)
+        if rate_limited or route.rate_limit is not None:
+            _limited(operation, components)
         entry[route.method.lower()] = operation
 
     document: dict[str, Any] = {

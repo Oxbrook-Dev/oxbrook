@@ -61,10 +61,14 @@ uv run oxbrook settings app.main:app       # list the settings and what is missi
    (like `NoteStore` here). Plain Python state shared across loops is touched
    from several threads at once: guard it with a lock, as `NoteStore` does.
 
-4. **Responses:** return a dict, a list, a pydantic model or `None` (204). For
-   another status or headers, return `Reply(value, status=201, headers={...})`.
-   For an error, `raise HTTPError(404, "message for the client")`. Never put
-   exception text or internal detail in a response.
+4. **Responses:** return a dict, a list, a pydantic model or `None` (204).
+   A route's success status is `status=` on the decorator,
+   `@router.post("", status=201)`, and the errors it raises are listed in
+   `responses={404: "No such note"}`, so the OpenAPI document states both.
+   For headers or a status chosen at run time, return
+   `Reply(value, status=..., headers={...})`. For an error,
+   `raise HTTPError(404, "message for the client")`. Never put exception text
+   or internal detail in a response.
 
 5. **Parameters:** a pydantic model argument is the JSON body; scalar
    arguments are path parameters if named in the path, query parameters

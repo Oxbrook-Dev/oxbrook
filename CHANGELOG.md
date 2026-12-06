@@ -7,6 +7,13 @@ release does not; changes that break existing code are listed under
 
 ## Unreleased
 
+- **Added: `status=` and `responses=` on routes.** `@app.post("/notes",
+  status=201)` sends a plain return value with that status and documents it
+  as the success response; `responses={404: "No such note"}` documents the
+  errors a route raises. A handler annotated `-> None` is documented as
+  `204`, and `429` with `Retry-After` appears wherever a rate limit applies.
+  `oxbrook new` and the guides use `status=` where they returned
+  `Reply(..., status=201)`.
 - **Breaking: a lifespan may not yield `keys`, `items`, `values` or `get`.**
   `request.state.keys` is the state's own mapping method, so a value yielded
   under one of those names was unreachable by attribute, and nothing said so

@@ -1,11 +1,11 @@
 # Work after the response
 
 ```python
-@app.post("/users")
+@app.post("/users", status=201)
 async def create_user(request: Request, user: NewUser):
     created = await save(request.state.db, user)
     request.after_response(send_welcome_email, created.email)
-    return Reply(created, status=201)
+    return created
 ```
 
 `request.after_response(fn, *args, **kwargs)` sets work aside to run once the

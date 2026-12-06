@@ -112,7 +112,10 @@ yielded.
 
 `request.state` is read-only because every request on a worker loop shares it: a
 value written by one request would be read by the next. A key yielded by both
-hooks is an error at startup rather than a silent override.
+hooks is an error at startup rather than a silent override, and so are the
+names `keys`, `items`, `values` and `get`: as a mapping, the state has methods
+by those names, so `request.state.keys` could never reach a value yielded as
+`keys`.
 
 `app.state` is empty before the server starts and again after it stops.
 

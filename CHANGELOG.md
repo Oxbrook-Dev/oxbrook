@@ -7,6 +7,10 @@ release does not; changes that break existing code are listed under
 
 ## Unreleased
 
+- **Breaking: a lifespan may not yield `keys`, `items`, `values` or `get`.**
+  `request.state.keys` is the state's own mapping method, so a value yielded
+  under one of those names was unreachable by attribute, and nothing said so
+  until the method was used as the value. Startup now fails naming the key.
 - **Fixed: a tool call's path and query arguments were not checked.** An
   agent's `"abc"` reached a handler parameter declared `int`, and an
   impossible date reached one declared `date`. Arguments now pass the same

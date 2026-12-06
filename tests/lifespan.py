@@ -207,11 +207,22 @@ def bad_hooks_are_refused() -> None:
     def not_a_manager(app):
         return 42
 
+    # `request.state.keys` is State's Mapping method, not this value: the
+    # name used to be accepted and then silently unreachable by attribute.
+    async def shadowed(app):
+        yield {"keys": {"k-1": "alice"}}
+
+    async def shadowed_per_loop(app):
+        yield {"items": []}
+
     for label, kwargs, kind in [
         ("a lifespan yielding a list", {"lifespan": not_a_mapping}, TypeError),
         ("a hook that is not a context manager", {"lifespan": not_a_manager}, TypeError),
         ("a key yielded by both hooks", {"lifespan": config, "worker_lifespan": same_key},
          ValueError),
+        ("a key that state's own method shadows", {"lifespan": shadowed}, ValueError),
+        ("a per-loop key that state's own method shadows",
+         {"worker_lifespan": shadowed_per_loop}, ValueError),
     ]:
         try:
             with TestClient(make_app(**kwargs), workers=1):

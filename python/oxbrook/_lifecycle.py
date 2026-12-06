@@ -126,12 +126,30 @@ def _manager(hook: Any, app: Any, name: str) -> Any:
     return manager
 
 
+#: Names `request.state.<name>` cannot reach, because State's own Mapping
+#: methods answer to them first: `__getattr__` runs only when normal lookup
+#: fails. `state["keys"]` would work, but `state.keys` is the method, and
+#: nothing errors until the value is used (I-169).
+_SHADOWED = frozenset(n for n in dir(State) if not n.startswith("_"))
+
+
 def _as_mapping(value: Any, name: str) -> dict:
     if value is None:
         return {}
     if not isinstance(value, Mapping):
         raise TypeError(f"{name} must yield a mapping or nothing, got {type(value).__name__}")
     return dict(value)
+
+
+def _shadowed(values: dict, name: str) -> ValueError | None:
+    clash = sorted(set(values) & _SHADOWED)
+    if not clash:
+        return None
+    return ValueError(
+        f"{name} yielded {', '.join(map(repr, clash))}, which `request.state` cannot "
+        f"reach by attribute: `state.{clash[0]}` is the state's own method. Rename "
+        f"{'it' if len(clash) == 1 else 'them'}"
+    )
 
 
 class Lifecycle:
@@ -162,6 +180,10 @@ class Lifecycle:
             return
         manager = _manager(hook, self.app, "lifespan")
         values = _as_mapping(await manager.__aenter__(), "lifespan")
+        refused = _shadowed(values, "lifespan")
+        if refused is not None:
+            await manager.__aexit__(None, None, None)
+            raise refused
         self._process_manager = manager
         self.app.state = State(values)
 
@@ -194,6 +216,10 @@ class Lifecycle:
             return self._serving(WorkerContext(self.app, base, lifecycle=self))
         manager = _manager(hook, self.app, "worker_lifespan")
         values = _as_mapping(await manager.__aenter__(), "worker_lifespan")
+        refused = _shadowed(values, "worker_lifespan")
+        if refused is not None:
+            await manager.__aexit__(None, None, None)
+            raise refused
         clash = sorted(set(values) & set(base))
         if clash:
             await manager.__aexit__(None, None, None)

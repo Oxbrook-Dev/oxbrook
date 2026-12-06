@@ -41,5 +41,6 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<responder::Responder>()?;
     m.add_class::<server::Server>()?;
     m.add_class::<websocket::WebSocket>()?;
+    m.add_function(wrap_pyfunction!(router::coerce_param, m)?)?;
     Ok(())
 }

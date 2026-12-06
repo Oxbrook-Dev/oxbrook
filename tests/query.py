@@ -163,9 +163,129 @@ def registration_checks() -> list[str]:
     return failures
 
 
+def choices_checks() -> list[str]:
+    """`Literal` and `Enum` parameters: allowed values checked in Rust, the
+    handler given the Enum member, the values in OpenAPI and tool schemas.
+    All four declarations used to be refused at registration."""
+    import enum
+    from typing import Literal
+
+    from oxbrook.testing import TestClient
+
+    class Status(enum.StrEnum):
+        OPEN = "open"
+        CLOSED = "closed"
+
+    class Priority(enum.IntEnum):
+        LOW = 1
+        HIGH = 3
+
+    class Colour(enum.Enum):          # a plain Enum with string values
+        RED = "red"
+        BLUE = "blue"
+
+    choices = App()
+
+    @choices.get("/tickets", tool=True)
+    async def tickets(_: Request, status: Status = Status.OPEN,
+                      priority: Priority | None = None,
+                      sort: Literal["new", "old"] = "new",
+                      size: Literal[10, 50] = 10,
+                      colour: list[Colour] = []):  # noqa: B006
+        return {"status": [type(status).__name__, status.value],
+                "priority": None if priority is None
+                else [type(priority).__name__, priority.value],
+                "sort": sort, "size": [type(size).__name__, size],
+                "colour": [[type(c).__name__, c.value] for c in colour]}
+
+    @choices.get("/boards/{kind}")
+    async def board(_: Request, kind: Literal["kanban", "list"]):
+        return {"kind": kind}
+
+    failures: list[str] = []
+
+    def want(cond: bool, msg: str) -> None:
+        if not cond:
+            failures.append(msg)
+
+    for label, declare in [
+        ("a mixed Literal", lambda: Literal["a", 1]),
+        ("a bool Literal", lambda: Literal[True, False]),
+        ("a float Enum", lambda: enum.Enum("F", {"A": 1.5})),
+    ]:
+        bad = App()
+        try:
+            annotation = declare()
+
+            @bad.get("/x")
+            async def h(_: Request, v: annotation):
+                return {}
+
+            failures.append(f"{label}: registered")
+        except TypeError:
+            pass
+
+    with TestClient(choices) as client:
+        got = client.get("/tickets").json()
+        want(got == {"status": ["Status", "open"], "priority": None, "sort": "new",
+                     "size": ["int", 10], "colour": []}, f"defaults: {got}")
+        got = client.get("/tickets?status=closed&priority=3&sort=old&size=50"
+                         "&colour=red&colour=blue").json()
+        want(got == {"status": ["Status", "closed"], "priority": ["Priority", 3],
+                     "sort": "old", "size": ["int", 50],
+                     "colour": [["Colour", "red"], ["Colour", "blue"]]},
+             f"every value given: {got}")
+        # An int choice is compared after coercion, so 03 is 3.
+        want(client.get("/tickets?priority=03").json().get("priority") == ["Priority", 3],
+             "an int choice was compared as text")
+        for query, name in [("status=pending", "status"), ("priority=2", "priority"),
+                            ("priority=x", "priority"), ("sort=NEW", "sort"),
+                            ("size=20", "size"), ("colour=red&colour=green", "colour")]:
+            r = client.get(f"/tickets?{query}")
+            want(r.status_code == 422, f"?{query} answered {r.status_code}")
+            if r.status_code == 422:
+                error = r.json()["errors"][0]
+                want(error["loc"] == ["query", name], f"?{query}: loc {error['loc']}")
+        r = client.get("/tickets?status=pending")
+        want("'open'" in r.text and "'closed'" in r.text,
+             f"the 422 does not name the allowed values: {r.text}")
+        want(client.get("/boards/kanban").json() == {"kind": "kanban"}, "a path Literal")
+        want(client.get("/boards/grid").status_code == 422, "a path Literal let grid in")
+
+        doc = client.get("/openapi.json").json()
+        params = {p["name"]: p["schema"]
+                  for p in doc["paths"]["/tickets"]["get"]["parameters"]}
+        want(params["status"] == {"type": "string", "enum": ["open", "closed"],
+                                  "default": "open"}, f"status schema: {params['status']}")
+        want(params["priority"] == {"anyOf": [{"type": "integer", "enum": [1, 3]},
+                                              {"type": "null"}], "default": None},
+             f"priority schema: {params['priority']}")
+        want(params["size"].get("enum") == [10, 50], f"size schema: {params['size']}")
+        want(params["colour"] == {"type": "array",
+                                  "items": {"type": "string", "enum": ["red", "blue"]},
+                                  "default": []}, f"colour schema: {params['colour']}")
+
+        tools = {t["name"]: t for t in client.mcp("tools/list", {})["tools"]}
+        schema = tools["tickets"]["inputSchema"]["properties"]
+        want(schema["status"].get("enum") == ["open", "closed"],
+             f"tool schema for status: {schema['status']}")
+        got = client.call_tool("tickets", {"status": "closed", "priority": 1,
+                                           "colour": ["blue"]})
+        want(got["status"] == ["Status", "closed"] and got["priority"] == ["Priority", 1]
+             and got["colour"] == [["Colour", "blue"]], f"tool call: {got}")
+        for arguments in ({"status": "pending"}, {"priority": 2}, {"sort": "NEW"},
+                          {"colour": ["green"]}):
+            try:
+                client.call_tool("tickets", arguments)
+                failures.append(f"a tool call with {arguments} was accepted")
+            except RuntimeError:
+                pass
+    return failures
+
+
 def main() -> None:
-    failures = registration_checks()
-    print(f"registration checks: {'PASS' if not failures else 'FAIL'}")
+    failures = registration_checks() + choices_checks()
+    print(f"registration and choices checks: {'PASS' if not failures else 'FAIL'}")
 
     threading.Thread(target=lambda: app.run(port=PORT), daemon=True).start()
     for _ in range(100):

@@ -7,6 +7,15 @@ release does not; changes that break existing code are listed under
 
 ## Unreleased
 
+- **Fixed: a tool call's path and query arguments were not checked.** An
+  agent's `"abc"` reached a handler parameter declared `int`, and an
+  impossible date reached one declared `date`. Arguments now pass the same
+  coercion as a URL's values, in Rust, and a bad one is a tool error before
+  the handler runs.
+- **Added: `Literal` and `Enum` path and query parameters.** The allowed
+  values are checked in Rust, a value outside them is a `422`, an `Enum`
+  parameter receives the member, and the values appear in OpenAPI and tool
+  schemas as an `enum`.
 - **`oxbrook new` writes a `create_app()` factory.** Settings reach handlers
   as `request.state.settings` instead of a module-level instance imported by
   name, which no test could replace. A test builds its own app with

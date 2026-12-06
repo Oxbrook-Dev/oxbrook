@@ -11,12 +11,14 @@ agent by default would mean an administrative delete endpoint is callable by an
 agent by default.
 """
 
+import enum
 import json
 import math
 from typing import Any
 from urllib.parse import urlencode
 
-from ._core import Request
+from . import _runtime
+from ._core import Request, coerce_param
 from ._response import Response
 from ._routing import RouteInfo
 
@@ -42,14 +44,65 @@ class CapabilityError(Exception):
     """A capability could not be built or invoked."""
 
 
+#: What the worker builds from the canonical text Rust returns for these.
+_BUILD = {"uuid": _runtime.make_uuid, "date": _runtime.make_date,
+          "datetime": _runtime.make_datetime}
+
+
+def _argument(tool: str, param: Any, value: Any) -> Any:
+    """A tool call's path or query argument, through the coercion a URL's
+    value goes through in Rust. Without it an agent's `"abc"` reached a
+    handler declared `int`, which over HTTP is a 422 before Python runs."""
+    if value is None:
+        if param.optional or param.presence == "omit":
+            return None
+        raise CapabilityError(f"{tool}: argument {param.name!r} may not be null")
+    if param.repeated:
+        if not isinstance(value, list):
+            raise CapabilityError(f"{tool}: argument {param.name!r} must be a list")
+        return [_scalar(tool, param, item) for item in value]
+    return _scalar(tool, param, value)
+
+
+def _scalar(tool: str, param: Any, value: Any) -> Any:
+    # JSON gives a value its type already; written out as text, it meets the
+    # same parser a query string's does, so both paths accept the same things.
+    if isinstance(value, bool):
+        raw = "true" if value else "false"
+    elif isinstance(value, int | str):
+        raw = str(value)
+    elif isinstance(value, float):
+        raw = repr(value)
+    else:
+        raise CapabilityError(
+            f"{tool}: argument {param.name!r} must be a single value, not {type(value).__name__}"
+        )
+    choices = None if param.choices is None else [str(c) for c in param.choices]
+    try:
+        coerced = coerce_param(param.kind, choices, raw)
+    except ValueError as exc:
+        raise CapabilityError(f"{tool}: argument {param.name!r}: {exc}") from None
+    build = _BUILD.get(param.kind)
+    return coerced if build is None else build(coerced)
+
+
+def _plain(value: Any) -> Any:
+    """A default as JSON states it: an Enum member is its value."""
+    if isinstance(value, list):
+        return [_plain(v) for v in value]
+    return value.value if isinstance(value, enum.Enum) else value
+
+
 def _param_schema(param) -> dict[str, Any]:
     schema: dict[str, Any] = dict(_SCALAR_SCHEMA[param.kind])
+    if param.choices is not None:
+        schema["enum"] = list(param.choices)
     if param.repeated:
         schema = {"type": "array", "items": schema}
     if param.optional:
         schema = {"anyOf": [schema, {"type": "null"}]}
     if param.presence == "omit":
-        schema["default"] = param.default
+        schema["default"] = _plain(param.default)
     return schema
 
 
@@ -187,11 +240,17 @@ class Capability:
                 f"{', '.join(repr(m) for m in missing)}"
             )
 
+        sent = dict(params)
+        for param in self.route.params:
+            if param.name in params:
+                params[param.name] = _argument(self.name, param, params[param.name])
+
+        # The path as the agent wrote the values, as a URL would carry them.
         path = self.route.path
         for param in self.route.params:
-            if param.source == "path" and param.name in params:
-                path = path.replace(f"{{{param.name}}}", str(params[param.name]))
-                path = path.replace(f"{{*{param.name}}}", str(params[param.name]))
+            if param.source == "path" and param.name in sent:
+                path = path.replace(f"{{{param.name}}}", str(sent[param.name]))
+                path = path.replace(f"{{*{param.name}}}", str(sent[param.name]))
 
         headers = None if parent is None else list(parent.headers.items())
         if self.route.form is not None:

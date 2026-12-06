@@ -45,6 +45,12 @@ async def write_note(_: Request, body: NoteIn) -> Note:
 A body field that collides with a path or query parameter is an error at import
 time, not a silent overwrite at call time.
 
+Path and query arguments pass the same checks a URL's values do: `"7"` and
+`7` both reach an `int` parameter as `7`, while `"abc"`, a `Literal` value
+outside its set or an impossible date comes back to the agent as an error
+before the handler runs. Body fields are validated by the route's pydantic
+model, as over HTTP.
+
 ## Middleware, errors and auth
 
 A tool call arrives as a `POST` to `/mcp`, so the app's middleware runs around

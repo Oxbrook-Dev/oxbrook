@@ -17,7 +17,8 @@ async def search(_: Request, q: str, limit: int = 10, cursor: str | None = None)
 ## Types
 
 The same set as path parameters: `str`, `int`, `float`, `bool`, `uuid.UUID`,
-`datetime.date`, `datetime.datetime`.
+`datetime.date`, `datetime.datetime`, and a `Literal` or `Enum` of strings or
+integers ([below](#allowed-values)).
 
 Booleans accept `true`/`false`, `1`/`0`, `yes`/`no` and `on`/`off`, in any case.
 
@@ -32,6 +33,36 @@ GET /reports?since=2026-01-31&verbose=yes   ->  200
 GET /reports?since=2026-02-30               ->  422  no such day
 GET /reports                                ->  422  missing required parameter
 ```
+
+## Allowed values
+
+A `Literal` or an `Enum` limits a parameter to a fixed set of values, checked
+in Rust with the rest of coercion. A value outside the set is a `422` naming
+the ones allowed, and the set appears in OpenAPI and in a tool's schema as an
+`enum`, so a client or an agent can see the choices instead of guessing them.
+
+```python
+import enum
+from typing import Literal
+
+class Status(enum.StrEnum):
+    OPEN = "open"
+    CLOSED = "closed"
+
+@app.get("/tickets")
+async def tickets(_: Request, status: Status = Status.OPEN,
+                  sort: Literal["new", "old"] = "new"):
+    ...
+```
+
+```
+GET /tickets?status=closed&sort=old   ->  200, status is Status.CLOSED
+GET /tickets?status=pending           ->  422  Input should be 'open' or 'closed'
+```
+
+An `Enum` parameter receives the member, not its value. The values must be
+all strings or all integers; integers are compared after coercion, so `03`
+matches `3`. Both work with `| None` and `list[...]`, and on path parameters.
 
 ## Repeated keys
 

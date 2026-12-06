@@ -344,6 +344,50 @@ def http_and_openapi_checks() -> None:
         )
 
 
+def tool_arguments_are_coerced() -> None:
+    """A tool call's path and query arguments used to reach the handler as
+    the agent sent them: `"abc"` for an `int`, `"x"` for a `bool`. Over HTTP
+    the same values are a 422 from Rust; over MCP they must be refused too,
+    and valid ones arrive as the declared types."""
+    import datetime as _dt
+    import uuid as _uuid
+
+    from oxbrook.testing import TestClient
+
+    typed = App()
+
+    @typed.get("/items/{item_id}", tool=True)
+    async def item(_: Request, item_id: int, ratio: float = 1.0, loud: bool = False,
+                   ident: _uuid.UUID | None = None, day: _dt.date | None = None,
+                   tags: list[int] = []):  # noqa: B006
+        return {"types": [type(v).__name__ for v in (item_id, ratio, loud, ident, day)],
+                "item_id": item_id, "loud": loud, "day": None if day is None else str(day),
+                "ident": None if ident is None else str(ident), "tags": tags}
+
+    with TestClient(typed) as client:
+        got = client.call_tool("item", {
+            "item_id": 7, "ratio": 2, "loud": True,
+            "ident": "F47AC10B-58CC-4372-A567-0E02B2C3D479", "day": "2026-12-06",
+            "tags": [1, "2"]})
+        check(got["types"] == ["int", "float", "bool", "UUID", "date"],
+              f"tool arguments arrived as {got['types']}")
+        check(got["ident"] == "f47ac10b-58cc-4372-a567-0e02b2c3d479",
+              f"a UUID argument was not canonicalised: {got['ident']}")
+        check(got["tags"] == [1, 2], f"a list argument arrived as {got['tags']}")
+        check(client.call_tool("item", {"item_id": "7"})["item_id"] == 7,
+              "a numeric string was not coerced as it is over HTTP")
+        for arguments in ({"item_id": "abc"}, {"item_id": 1, "loud": "x"},
+                          {"item_id": 1.5}, {"item_id": None}, {"item_id": [1]},
+                          {"item_id": 1, "day": "2026-02-30"}, {"item_id": 1, "ident": "no"},
+                          {"item_id": 1, "tags": "1"}, {"item_id": 1, "tags": ["x"]},
+                          {"item_id": True}):
+            try:
+                client.call_tool("item", arguments)
+                check(False, f"a tool call with {arguments} reached the handler")
+            except RuntimeError as exc:
+                check("Traceback" not in str(exc), f"{arguments}: {exc}")
+
+
 def main() -> None:
     app.topic("events", resource=True)
     threading.Thread(target=lambda: app.run(port=PORT), daemon=True).start()
@@ -370,6 +414,7 @@ def main() -> None:
     protocol_drift_check()
     wire_format_checks()
     http_and_openapi_checks()
+    tool_arguments_are_coerced()
     label = "ok" if not failures else "see below"
     print(f"http + openapi:            {label}")
 

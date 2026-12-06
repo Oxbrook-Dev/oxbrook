@@ -12,6 +12,8 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 
 use matchit::Router as Matcher;
+use pyo3::exceptions::PyValueError;
+use pyo3::prelude::*;
 use time::format_description::well_known::Iso8601;
 use time::macros::format_description;
 
@@ -139,6 +141,9 @@ pub struct ParamSpec {
     presence: Presence,
     /// Collect every occurrence rather than the first, for `list[T]`.
     repeated: bool,
+    /// The only values accepted, for `Literal[...]` and `Enum` parameters, as
+    /// the canonical text of each: compared after coercion, so `03` is `3`.
+    choices: Option<Vec<String>>,
 }
 
 pub struct RouteSpec {
@@ -209,8 +214,8 @@ pub struct Matched {
     pub file: Option<String>,
 }
 
-/// (name, type, source, presence, repeated) from the Python side.
-pub type SpecTuple = (String, String, String, String, bool);
+/// (name, type, source, presence, repeated, choices) from the Python side.
+pub type SpecTuple = (String, String, String, String, bool, Option<Vec<String>>);
 
 /// (method, path, params, websocket, gated, body, cancellable), where `body`
 /// is "collect", "stream" or "defer".
@@ -250,7 +255,7 @@ impl Router {
                 cancellable: *cancellable,
                 mount: None,
             };
-            for (name, kind, source, presence, repeated) in params {
+            for (name, kind, source, presence, repeated, choices) in params {
                 let kind = ParamKind::parse(kind)
                     .ok_or_else(|| format!("unsupported parameter type {kind:?} for {name:?}"))?;
                 let source = Source::parse(source)
@@ -264,6 +269,7 @@ impl Router {
                     source,
                     presence,
                     repeated: *repeated,
+                    choices: choices.clone(),
                 });
             }
             specs.push(spec);
@@ -467,6 +473,74 @@ fn decode_path(raw: &str) -> Cow<'_, str> {
 }
 
 fn coerce(raw: &str, param: &ParamSpec) -> Result<ParamValue, ParamError> {
+    let value = coerce_kind(raw, param)?;
+    let Some(choices) = &param.choices else {
+        return Ok(value);
+    };
+    let canonical = match &value {
+        ParamValue::Str(v) => Cow::Borrowed(v.as_str()),
+        ParamValue::Int(v) => Cow::Owned(v.to_string()),
+        // Python allows choices on str and int parameters only.
+        _ => return Ok(value),
+    };
+    if choices.iter().any(|c| c == canonical.as_ref()) {
+        return Ok(value);
+    }
+    Err(ParamError {
+        source: param.source.label(),
+        name: param.name.clone(),
+        error_type: "literal_error",
+        msg: format!("Input should be {}", one_of(choices)),
+        input: Some(raw.to_owned()),
+    })
+}
+
+/// `'a', 'b' or 'c'`, as pydantic words a literal error.
+fn one_of(choices: &[String]) -> String {
+    let quoted: Vec<String> = choices.iter().map(|c| format!("'{c}'")).collect();
+    match quoted.split_last() {
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => format!("{} or {last}", rest.join(", ")),
+        None => String::new(),
+    }
+}
+
+/// Coerce one value the way a path or query parameter is, for a tool call's
+/// argument, so an agent's arguments pass the same checks as a URL's: `kind`
+/// and `choices` as the route spec gives them. Returns the Python value, or
+/// for a UUID, date or datetime its canonical text, which the caller builds
+/// the object from. Raises `ValueError` with the message a 422 would carry.
+#[pyfunction]
+pub fn coerce_param(
+    py: Python<'_>,
+    kind: &str,
+    choices: Option<Vec<String>>,
+    raw: &str,
+) -> PyResult<Py<PyAny>> {
+    let kind = ParamKind::parse(kind)
+        .ok_or_else(|| PyValueError::new_err(format!("unsupported parameter type {kind:?}")))?;
+    let spec = ParamSpec {
+        name: String::new(),
+        kind,
+        source: Source::Query,
+        presence: Presence::Required,
+        repeated: false,
+        choices,
+    };
+    let value = coerce(raw, &spec).map_err(|e| PyValueError::new_err(e.msg))?;
+    Ok(match value {
+        ParamValue::Str(v)
+        | ParamValue::Uuid(v)
+        | ParamValue::Date(v)
+        | ParamValue::DateTime(v) => v.into_pyobject(py)?.into_any().unbind(),
+        ParamValue::Int(v) => v.into_pyobject(py)?.into_any().unbind(),
+        ParamValue::Float(v) => v.into_pyobject(py)?.into_any().unbind(),
+        ParamValue::Bool(v) => v.into_pyobject(py)?.to_owned().into_any().unbind(),
+        _ => py.None(),
+    })
+}
+
+fn coerce_kind(raw: &str, param: &ParamSpec) -> Result<ParamValue, ParamError> {
     let bad = || ParamError {
         source: param.source.label(),
         name: param.name.clone(),

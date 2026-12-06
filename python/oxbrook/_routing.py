@@ -13,6 +13,7 @@ a message naming the handler, rather than as a confusing 500 later.
 """
 
 import datetime as _datetime
+import enum
 import functools
 import inspect
 import re
@@ -70,10 +71,15 @@ class ParamInfo:
     optional: bool = False
     repeated: bool = False
     """`list[T]`: collect every occurrence rather than the first."""
+    choices: tuple[Any, ...] | None = None
+    """The only values allowed, for `Literal[...]` and `Enum` parameters."""
+    enum: Any = None
+    """The `Enum` class a validated value is turned into, if any."""
 
-    def as_spec(self) -> tuple[str, str, str, str, bool]:
+    def as_spec(self) -> tuple[str, str, str, str, bool, list[str] | None]:
         """The tuple the Rust router expects."""
-        return (self.name, self.kind, self.source, self.presence, self.repeated)
+        choices = None if self.choices is None else [str(c) for c in self.choices]
+        return (self.name, self.kind, self.source, self.presence, self.repeated, choices)
 
 
 @dataclass(slots=True)
@@ -179,6 +185,55 @@ def _refuse_metadata(where: str, kind: str, name: str, annotation: Any) -> None:
         )
 
 
+def _kind(annotation: Any, where: str, name: str) -> tuple[str, tuple | None, Any] | None:
+    """(kind, choices, enum class) for a parameter's base type, or None if the
+    type is not one a path or query parameter can take.
+
+    `Literal[...]` and `Enum` classes become a `str` or `int` parameter with
+    a fixed set of values, which Rust checks with the rest of coercion; a
+    validated `Enum` value is then turned into its member, which cannot fail.
+    """
+    kind = _SUPPORTED.get(annotation)
+    if kind is not None:
+        return kind, None, None
+    if typing.get_origin(annotation) is typing.Literal:
+        values, cls = typing.get_args(annotation), None
+    elif isinstance(annotation, type) and issubclass(annotation, enum.Enum):
+        values, cls = tuple(member.value for member in annotation), annotation
+    else:
+        return None
+    # bool is an int to isinstance, and True would be compared as "True".
+    if values and all(type(v) is str for v in values):
+        return "str", values, cls
+    if values and all(type(v) is int for v in values):
+        return "int", values, cls
+    raise TypeError(
+        f"{where}: {name!r} is annotated {getattr(annotation, '__name__', annotation)!r}; "
+        f"a Literal or Enum parameter needs values that are all strings or all integers"
+    )
+
+
+def bind_enums(fn: Callable[..., Any], enums: dict[str, Any]) -> Callable[..., Any]:
+    """Turn validated values into `Enum` members before the handler sees them.
+
+    Over HTTP, Rust has checked the value is one of the members'; a tool call's
+    arguments pass the same check first. So the lookup cannot fail.
+    """
+
+    async def handler(*args, **params):
+        for name, cls in enums.items():
+            value = params.get(name)
+            if isinstance(value, list):
+                params[name] = [cls(v) for v in value]
+            elif value is not None and not isinstance(value, cls):
+                params[name] = cls(value)
+        return await fn(*args, **params)
+
+    handler.__name__ = getattr(fn, "__name__", "handler")
+    handler.__qualname__ = getattr(fn, "__qualname__", "handler")
+    return handler
+
+
 def _unwrap_list(annotation: Any) -> tuple[Any, bool]:
     """`list[int]` -> (int, True). A bare `list` is rejected: without an item
     type there is nothing to coerce to."""
@@ -274,6 +329,7 @@ def _build_target(
     stream: str | None,
     dependencies: dict,
     slot: Any = None,
+    enums: dict[str, Any] | None = None,
 ) -> Callable[..., Any]:
     """Layer body validation and dependency resolution around the handler.
 
@@ -281,6 +337,8 @@ def _build_target(
     resource still tears it down when the body turns out to be invalid.
     """
     target = fn if slot is None else _blocking_shim(fn, slot)
+    if enums:
+        target = bind_enums(target, enums)
     if body is not None:
         target = bind_body(target, *body)
     elif form is not None:
@@ -376,15 +434,18 @@ def build_route(
                 f"{where}: wildcard parameter {name!r} captures the rest of the "
                 f"path and must be annotated `str`"
             )
-        kind = _SUPPORTED.get(annotation)
-        if kind is None:
+        found = _kind(annotation, where, name)
+        if found is None:
             raise TypeError(
                 f"{where}: path parameter {name!r} is annotated "
                 f"{getattr(annotation, '__name__', annotation)!r}, which is not "
-                f"supported. Use one of: {', '.join(t.__name__ for t in _SUPPORTED)}"
+                f"supported. Use one of: {', '.join(t.__name__ for t in _SUPPORTED)}, "
+                f"a Literal or an Enum"
             )
+        kind, choices, cls = found
         params.append(
-            ParamInfo(name, kind, "path", "required", annotation=annotation)
+            ParamInfo(name, kind, "path", "required", annotation=annotation,
+                      choices=choices, enum=cls)
         )
 
     # Anything left is a query parameter, the body if it is a pydantic model,
@@ -454,8 +515,8 @@ def build_route(
         _refuse_metadata(where, "query", name, extras.get(name))
         base, optional = _unwrap_optional(annotation)
         base, repeated = _unwrap_list(base)
-        kind = _SUPPORTED.get(base)
-        if kind is None:
+        found = _kind(base, where, name)
+        if found is None:
             extra = (
                 ", or a pydantic BaseModel to bind the request body"
                 if HAVE_PYDANTIC
@@ -465,8 +526,9 @@ def build_route(
                 f"{where}: {name!r} is annotated "
                 f"{getattr(base, '__name__', base)!r}, which is not supported as a "
                 f"query parameter. Use one of: "
-                f"{', '.join(t.__name__ for t in _SUPPORTED)}{extra}"
+                f"{', '.join(t.__name__ for t in _SUPPORTED)}, a Literal, an Enum{extra}"
             )
+        kind, choices, cls = found
 
         if param.default is not _EMPTY:
             # Leave it out of the kwargs and let Python apply the default.
@@ -486,6 +548,8 @@ def build_route(
                 default=None if param.default is _EMPTY else param.default,
                 optional=optional,
                 repeated=repeated,
+                choices=choices,
+                enum=cls,
             )
         )
 
@@ -514,7 +578,8 @@ def build_route(
         method=method,
         path=path,
         fn=fn,
-        target=_build_target(fn, body, form, stream, dependencies, slot),
+        target=_build_target(fn, body, form, stream, dependencies, slot,
+                             {p.name: p.enum for p in params if p.enum is not None}),
         params=params,
         body=body,
         form=None if form is None else form[:2],

@@ -9,6 +9,7 @@ This is the first half of the M5 story. The registry that emits MCP tools will
 read the same route metadata.
 """
 
+import enum
 import re
 from typing import Any
 
@@ -85,14 +86,23 @@ def _register_model(model: Any, components: dict[str, Any]) -> dict[str, str]:
     return {"$ref": _REF_TEMPLATE.format(model=name)}
 
 
+def _plain(value: Any) -> Any:
+    """A default as JSON states it: an Enum member is its value."""
+    if isinstance(value, list):
+        return [_plain(v) for v in value]
+    return value.value if isinstance(value, enum.Enum) else value
+
+
 def _parameter(param, components: dict[str, Any]) -> dict[str, Any]:
     schema: dict[str, Any] = dict(_SCALAR_SCHEMA[param.kind])
+    if param.choices is not None:
+        schema["enum"] = list(param.choices)
     if param.repeated:
         schema = {"type": "array", "items": schema}
     if param.optional:
         schema = {"anyOf": [schema, {"type": "null"}]}
     if param.presence == "omit":
-        schema["default"] = param.default
+        schema["default"] = _plain(param.default)
 
     return {
         "name": param.name,

@@ -145,13 +145,38 @@ def path_params(path: str) -> list[tuple[str, bool]]:
     return [(name, star == "*") for star, name in _PLACEHOLDER.findall(path)]
 
 
-def _annotations(fn: Callable[..., Any]) -> dict[str, Any]:
+def _annotations(fn: Callable[..., Any], extras: bool = False) -> dict[str, Any]:
     try:
-        return typing.get_type_hints(fn)
+        return typing.get_type_hints(fn, include_extras=extras)
     except Exception:  # noqa: BLE001 - a probe that raises must answer None, not propagate
         # A forward reference we cannot resolve should not break registration;
         # unannotated parameters fall back to str.
         return dict(getattr(fn, "__annotations__", {}))
+
+
+def _metadata(annotation: Any) -> tuple:
+    """The `Annotated[...]` metadata anywhere in an annotation, such as the
+    `Field(ge=1)` in `Annotated[int, Field(ge=1)] | None`."""
+    if typing.get_origin(annotation) is typing.Annotated:
+        return annotation.__metadata__ + _metadata(typing.get_args(annotation)[0])
+    return tuple(m for arg in typing.get_args(annotation) for m in _metadata(arg))
+
+
+def _refuse_metadata(where: str, kind: str, name: str, annotation: Any) -> None:
+    """Path and query parameters are coerced in Rust from the type alone, so
+    a constraint beside the type would register and never run: a handler
+    declared `ge=1` would be handed 0. Refused until such constraints are
+    enforced, rather than believed."""
+    found = _metadata(annotation)
+    if found:
+        # A pydantic Field's repr is long; its constraints alone say enough.
+        shown = ", ".join(repr(c) for m in found for c in (getattr(m, "metadata", None) or [m]))
+        raise TypeError(
+            f"{where}: {kind} parameter {name!r} is Annotated with {shown}, which is "
+            f"not enforced on a {kind} parameter. Drop the Annotated[...] and check the "
+            f"value in the handler, raising HTTPError(422, ...), or take the values in "
+            f"a pydantic body model, where constraints are validated"
+        )
 
 
 def _unwrap_list(annotation: Any) -> tuple[Any, bool]:
@@ -332,6 +357,7 @@ def build_route(
     else:
         accepted = {p.name: p for p in positional[1:]}
     hints = _annotations(fn)
+    extras = _annotations(fn, extras=True)
 
     missing = [n for n in names if n not in accepted]
     if missing:
@@ -344,6 +370,7 @@ def build_route(
     params: list[ParamInfo] = []
     for name, is_wildcard in declared:
         annotation = hints.get(name, str)
+        _refuse_metadata(where, "path", name, extras.get(name))
         if is_wildcard and annotation is not str:
             raise TypeError(
                 f"{where}: wildcard parameter {name!r} captures the rest of the "
@@ -424,6 +451,7 @@ def build_route(
                 f"Use one of: {', '.join(t.__name__ for t in _SUPPORTED)}"
             )
 
+        _refuse_metadata(where, "query", name, extras.get(name))
         base, optional = _unwrap_optional(annotation)
         base, repeated = _unwrap_list(base)
         kind = _SUPPORTED.get(base)

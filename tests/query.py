@@ -112,13 +112,52 @@ def registration_checks() -> list[str]:
         async def h(_: Request, q: dict):
             return {}
 
+    # Constraints in `Annotated` used to register and be ignored: ?limit=0
+    # reached a handler declared `ge=1`, and OpenAPI showed a bare integer.
+    from typing import Annotated
+
+    from pydantic import Field
+
+    def constrained():
+        bad = App()
+
+        @bad.get("/x")
+        async def h(_: Request, limit: Annotated[int, Field(ge=1, le=100)] = 50):
+            return {}
+
+    def constrained_optional():
+        bad = App()
+
+        @bad.get("/x")
+        async def h(_: Request, limit: Annotated[int, Field(ge=1)] | None = None):
+            return {}
+
+    def constrained_list():
+        bad = App()
+
+        @bad.get("/x")
+        async def h(_: Request, tag: list[Annotated[str, Field(max_length=5)]]):
+            return {}
+
+    def constrained_path():
+        bad = App()
+
+        @bad.get("/x/{n}")
+        async def h(_: Request, n: Annotated[int, Field(ge=1)]):
+            return {}
+
     for label, fn in [("unannotated query param", unannotated),
-                      ("unsupported query type", unsupported)]:
+                      ("unsupported query type", unsupported),
+                      ("constrained query param", constrained),
+                      ("constrained optional query param", constrained_optional),
+                      ("constrained list items", constrained_list),
+                      ("constrained path param", constrained_path)]:
         try:
             fn()
             failures.append(f"{label}: no error raised")
-        except TypeError:
-            pass
+        except TypeError as e:
+            if label.startswith("constrained") and "not enforced" not in str(e):
+                failures.append(f"{label}: the error does not say why: {e}")
         except Exception as e:
             failures.append(f"{label}: raised {type(e).__name__}: {e}")
     return failures

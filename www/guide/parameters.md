@@ -55,6 +55,25 @@ The same rule as any other parameter: no default means required, so a list
 without one needs at least one occurrence. Each element is coerced
 individually.
 
+## Constraints
+
+A path or query parameter is coerced from its type alone. Bounds and patterns
+written beside the type, as in `Annotated[int, Field(ge=1, le=100)]`, would not
+be checked, so they are refused at registration rather than silently ignored:
+a handler that declared `ge=1` and was handed `0` would be worse than one that
+never claimed the bound. Check the value in the handler:
+
+```python
+@app.get("/tickets")
+async def tickets(_: Request, limit: int = 50):
+    if not 1 <= limit <= 100:
+        raise HTTPError(422, "limit must be from 1 to 100")
+    ...
+```
+
+or take the values in a pydantic body model, where every constraint is
+validated.
+
 ## Cost
 
 A route that declares no query parameters skips query-string parsing

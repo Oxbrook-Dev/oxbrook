@@ -7,6 +7,12 @@ release does not; changes that break existing code are listed under
 
 ## Unreleased
 
+- **Breaking: constraints on a path or query parameter are refused.** A
+  parameter annotated `Annotated[int, Field(ge=1, le=100)]` used to register
+  with its constraints ignored, so the handler received values it declared
+  impossible and OpenAPI showed a bare integer. It is now a `TypeError` at
+  registration, naming the parameter. Drop the `Annotated[...]` and check the
+  value in the handler; constraints on pydantic body models are unaffected.
 - **Docs: repository files are linked.** Pages that named an example or a
   test by its path in the repository now link it on GitHub at the release's
   tag, and the steps that needed a clone of the repository (`make up`) say so

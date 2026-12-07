@@ -50,7 +50,7 @@ import h2.exceptions
 import h2.settings
 import httpx
 import oxbrook._app
-from oxbrook import CORS, SSE, App, BodyStream, Request, Response
+from oxbrook import CORS, SSE, App, BodyStream, Request, Response, StreamingResponse
 from oxbrook.testing import TestClient
 
 failures: list[str] = []
@@ -108,6 +108,15 @@ async def events(request: Request):
             yield {"n": i}
 
     return SSE(ticks())
+
+
+@app.get("/cut")
+async def cut(request: Request):
+    async def chunks():
+        yield b"partial"
+        raise RuntimeError("source failed")
+
+    return StreamingResponse(chunks())
 
 
 @app.get("/long")
@@ -257,6 +266,19 @@ def http2(base_url: str, verify, port: int, label: str, prior_knowledge: bool = 
         with h.stream("GET", "/events") as stream:
             text = "".join(stream.iter_text())
         check(text.count("data:") == 3, f"{label}: SSE {text!r}")
+
+        # I-172: a body cut short resets the stream instead of ending it, and
+        # the connection carries on for the next request.
+        got, error = bytearray(), None
+        try:
+            with h.stream("GET", "/cut") as stream:
+                for piece in stream.iter_bytes():
+                    got.extend(piece)
+        except Exception as exc:
+            error = exc
+        check(error is not None and bytes(got) in (b"", b"partial"),
+              f"{label}: a cut stream ended normally: {bytes(got)!r} {error!r}")
+        check(h.get("/").status_code == 200, f"{label}: connection unusable after a reset")
 
         head = h.head("/")
         check(head.status_code == 200 and head.content == b"", f"{label}: HEAD {head}")

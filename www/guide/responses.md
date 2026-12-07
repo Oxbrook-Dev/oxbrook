@@ -174,10 +174,12 @@ The status and headers go out before the first chunk. After that:
 - **A client that leaves stops it.** The iteration ends and an async
   generator is closed, so its `finally` blocks and `async with` exits run then:
   a cursor or a connection it holds is released with the stream.
-- **A source that raises cuts the body short.** The status has already been
-  sent, so the error goes to the log and the client receives what was sent
-  before it. Set `Content-Length` in `headers` when the length is known: a
-  client then reports the cut as an error rather than a shorter body.
+- **A source that raises cuts the body short, visibly.** The status has
+  already been sent, so the error goes to the log, the chunks produced before
+  it are delivered, and the connection is then closed without ending the body
+  (on HTTP/2, the stream is reset). A client reports that as a failed
+  download, never as a complete, shorter one. A chunk that is neither `bytes`
+  nor `str` is treated the same way.
 
 The stream holds its worker's concurrency slot until it ends, like an
 [SSE](../streams/sse.md) stream, because it is still being served. A `Reply`

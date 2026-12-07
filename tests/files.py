@@ -600,6 +600,18 @@ def handler_files(site: Path) -> None:
             pass
 
 
+def read_cut(client: TestClient, path: str) -> tuple[bytes, Exception | None]:
+    """The body a streamed reply delivered, and the error that ended it."""
+    got = bytearray()
+    try:
+        with client.stream("GET", path) as response:
+            for piece in response.iter_bytes():
+                got.extend(piece)
+    except Exception as exc:
+        return bytes(got), exc
+    return bytes(got), None
+
+
 def streamed_responses() -> None:
     """I-158: a body sent as it is produced. A slow client makes the source
     wait instead of losing chunks, and a client leaving closes the source."""
@@ -681,10 +693,17 @@ def streamed_responses() -> None:
                 break
         check(closed.wait(5), "the source was not closed when the client left")
 
-        r = client.get("/broken")
-        check(r.content == b"partial", f"a source that raises: {r.content!r}")
+        # I-172: a cut used to end the body normally, so the client took
+        # b"partial" for the whole file. Now the connection closes without the
+        # final chunk, and a client reports that as an error.
+        got, error = read_cut(client, "/broken")
+        check(got == b"partial" and error is not None,
+              f"a source that raises must cut the body visibly: {got!r}, {error!r}")
         check(cut.wait(5), "a source that raised was not closed")
-        check(client.get("/wrong").content == b"a", "a chunk that is not bytes must end it")
+        got, error = read_cut(client, "/wrong")
+        check(got == b"a" and error is not None,
+              f"a chunk that is not bytes must cut it: {got!r}, {error!r}")
+        check(client.get("/csv").status_code == 200, "the server serves on after a cut")
 
     try:
         StreamingResponse([b"a", b"b"])

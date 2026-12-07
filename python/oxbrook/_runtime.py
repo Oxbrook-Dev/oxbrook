@@ -161,6 +161,10 @@ async def pump_sse(sse, responder):
 
     iterator = sse.source.__aiter__()
     pending = None
+    # A failed source cuts the stream rather than ending it (I-172). Most
+    # EventSource clients reconnect either way, but a proxy, a log and any
+    # other reader can then tell a failure from a stream that finished.
+    aborted = False
     try:
         while True:
             if pending is None:
@@ -184,6 +188,7 @@ async def pump_sse(sse, responder):
                     logger.exception("sse source raised", exc_info=exc)
                     _note(responder, exc)
                     pending = None
+                    aborted = True
                     break
                 pending = None
                 try:
@@ -195,6 +200,7 @@ async def pump_sse(sse, responder):
                     # own except clause has already been left behind.
                     logger.exception("sse source produced an unsendable event", exc_info=exc)
                     _note(responder, exc)
+                    aborted = True
                     break
                 # `send_chunk` never blocks, because it runs on a worker
                 # loop shared with every other request. When the buffer is
@@ -220,7 +226,10 @@ async def pump_sse(sse, responder):
     finally:
         if pending is not None:
             pending.cancel()
-        responder.end_stream()
+        if aborted:
+            responder.abort_stream()
+        else:
+            responder.end_stream()
         # Releases the topic subscription, if that is what was being iterated.
         close = getattr(sse.source, "close", None)
         if close is not None:
@@ -266,6 +275,10 @@ async def pump_stream(response, responder, status, extra) -> None:
 
     iterator = response.source.__aiter__()
     pending = None
+    # Set when the body is cut short. The status is out, so the only honest
+    # signal left is to close the connection without ending the body, which
+    # every client reports as an error rather than a shorter file (I-172).
+    aborted = False
     try:
         while True:
             pending = asyncio.ensure_future(iterator.__anext__())
@@ -283,6 +296,7 @@ async def pump_stream(response, responder, status, extra) -> None:
                 # the handler returned before this began.
                 logger.exception("streaming response source raised", exc_info=exc)
                 _note(responder, exc)
+                aborted = True
                 break
             if isinstance(chunk, str):
                 chunk = chunk.encode()
@@ -291,6 +305,7 @@ async def pump_stream(response, responder, status, extra) -> None:
                     "streaming response source yielded %s, not bytes or str",
                     type(chunk).__name__,
                 )
+                aborted = True
                 break
             result = responder.send_chunk(chunk)
             if result == FULL:
@@ -305,7 +320,10 @@ async def pump_stream(response, responder, status, extra) -> None:
             # Settled before closing: an async generator still inside the
             # cancelled step refuses `aclose` as already running.
             await asyncio.wait({pending})
-        responder.end_stream()
+        if aborted:
+            responder.abort_stream()
+        else:
+            responder.end_stream()
         # An async generator's `finally` blocks run now, not when it is
         # collected: a cursor or a file it holds is released with the stream.
         close = getattr(response.source, "aclose", None)

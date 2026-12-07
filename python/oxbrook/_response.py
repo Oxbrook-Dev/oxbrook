@@ -149,10 +149,12 @@ class StreamingResponse:
     chunks, never the body. When the client leaves, the iteration stops and
     an async generator is closed, so its `finally` blocks run.
 
-    An iterable that raises ends the response where it is. The status has
-    gone out by then, so the error is logged and the client receives a body
-    cut short. Declare a `Content-Length` in `headers` when it is known: a
-    client then sees the cut as an error rather than a shorter file.
+    An iterable that raises cuts the response short. The status has gone out
+    by then, so the error is logged, the chunks already produced are sent,
+    and the connection is closed without ending the body (an HTTP/2 stream is
+    reset). A client reports that as an error, never as a complete, shorter
+    body. The same happens if the iterable yields something other than
+    `bytes` or `str`.
 
     Only an async iterable is accepted. A plain generator reading a file or a
     database would block the event loop every other request on it shares.

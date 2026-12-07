@@ -23,8 +23,6 @@ use pyo3::prelude::*;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpListener;
 use tokio::sync::{oneshot, Notify};
-use tokio_stream::wrappers::ReceiverStream;
-use tokio_stream::StreamExt;
 
 use crate::body::BodyShared;
 use crate::cancel::{Abandon, Cancel};
@@ -937,7 +935,23 @@ async fn serve_loop(listen: Listen, state: Arc<State>) -> Result<(), String> {
 
 /// Responses are either a complete buffer or a stream of chunks, so every
 /// helper hands back the same boxed body type.
-pub(crate) type Out = BoxBody<Bytes, Infallible>;
+pub(crate) type Out = BoxBody<Bytes, Aborted>;
+
+/// A streamed reply its handler gave up on partway: the source raised, or
+/// yielded something that is not a chunk. Yielded as the body's error, which
+/// makes hyper close an HTTP/1.1 connection without the final chunk and reset
+/// an HTTP/2 stream. Ending the body normally instead told the client a
+/// response cut short was complete (I-172).
+#[derive(Debug)]
+pub(crate) struct Aborted;
+
+impl std::fmt::Display for Aborted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the handler abandoned the response body")
+    }
+}
+
+impl std::error::Error for Aborted {}
 
 /// The headers a compression plan implies, on a reply already built.
 fn encoded(plan: &Plan, headers: &mut hyper::HeaderMap) {
@@ -953,7 +967,7 @@ fn encoded(plan: &Plan, headers: &mut hyper::HeaderMap) {
 }
 
 pub(crate) fn full(bytes: Bytes) -> Out {
-    Full::new(bytes).boxed()
+    Full::new(bytes).map_err(|never| match never {}).boxed()
 }
 
 /// An error answered here, as problem details with `detail` saying why.
@@ -1914,15 +1928,29 @@ async fn handle(
                 },
                 Body::File(_) => unreachable!("answered above"),
                 // Headers go out now; chunks follow as the handler produces
-                // them, which is what makes SSE possible. `guard` is moved into
-                // the closure so it lives exactly as long as the body, and its
-                // drop is what tells the handler the client has gone.
-                Body::Stream(rx, guard) => {
-                    StreamBody::new(ReceiverStream::new(rx).map(move |chunk| {
-                        let _keep_alive = &guard;
-                        Ok::<_, Infallible>(Frame::data(chunk))
-                    }))
-                    .boxed()
+                // them, which is what makes SSE possible. `guard` lives in the
+                // stream's state, so exactly as long as the body, and its drop
+                // is what tells the handler the client has gone. Once the
+                // channel closes, what was buffered has been sent; `aborted`
+                // then decides whether that was the end or a cut.
+                Body::Stream(rx, guard, aborted) => {
+                    let chunks =
+                        futures_util::stream::unfold((rx, Some(guard)), move |(mut rx, guard)| {
+                            let aborted = aborted.clone();
+                            async move {
+                                let guard = guard?;
+                                match rx.recv().await {
+                                    Some(chunk) => {
+                                        Some((Ok(Frame::data(chunk)), (rx, Some(guard))))
+                                    }
+                                    None if aborted.load(Ordering::Acquire) => {
+                                        Some((Err(Aborted), (rx, None)))
+                                    }
+                                    None => None,
+                                }
+                            }
+                        });
+                    StreamBody::new(chunks).boxed()
                 }
             };
             let mut builder = Response::builder()

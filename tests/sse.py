@@ -59,6 +59,15 @@ async def finite(_: Request):
     return SSE(source(), ping=None)
 
 
+@app.get("/failing")
+async def failing(_: Request):
+    async def source():
+        yield {"n": 0}
+        raise RuntimeError("the feed's database went away")
+
+    return SSE(source(), ping=None)
+
+
 #: Big enough that a few hundred fill the connection's chunk buffer and the
 #: socket buffer behind it, which is what makes a slow reader slow.
 BULK = "x" * 8000
@@ -196,6 +205,18 @@ async def run() -> list[str]:
                 for key, value in exp.items():
                     if got.get(key) != value:
                         bad.append(f"/shapes event {i}: {key}={got.get(key)!r}, expected {value!r}")
+
+        # I-172: a source that raises cuts the stream rather than ending it,
+        # after delivering what it produced first.
+        got, error = b"", None
+        try:
+            async with client.stream("GET", "/failing") as stream:
+                async for piece in stream.aiter_bytes():
+                    got += piece
+        except Exception as exc:
+            error = exc
+        if error is None or b'data: {"n":0}' not in got:
+            bad.append(f"/failing ended normally or lost its event: {got!r} {error!r}")
 
         # A finite source must end the response cleanly.
         r = await client.get("/finite")

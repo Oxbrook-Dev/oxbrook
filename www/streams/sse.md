@@ -105,6 +105,15 @@ forever.
 When the client goes away, the source is closed: a topic subscription is
 released, and a generator gets its `close`.
 
+## A source that fails
+
+If the source raises, or yields something that cannot be sent as an event,
+the error goes to the log and the stream is cut rather than ended: the
+connection is closed without finishing the body, or the HTTP/2 stream is
+reset. An `EventSource` reconnects as it would after any drop, sending
+`Last-Event-ID` if the events carried ids; a proxy, a log or any other reader
+sees a failure rather than a stream that finished normally.
+
 !!! note "The concurrency slot is released explicitly"
 
     A finished stream frees its worker concurrency slot at the moment it

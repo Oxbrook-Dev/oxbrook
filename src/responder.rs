@@ -24,7 +24,10 @@ pub enum Body {
     /// client disconnect or a stream that finished. Watching the chunk sender
     /// instead would be wrong: holding a clone of it to watch would itself keep
     /// the channel open, so a finished stream would never terminate.
-    Stream(mpsc::Receiver<Bytes>, oneshot::Sender<()>),
+    ///
+    /// The third field is set before the channel closes when the handler
+    /// abandons the body, so the end of the chunks is sent as a cut (I-172).
+    Stream(mpsc::Receiver<Bytes>, oneshot::Sender<()>, Arc<AtomicBool>),
     /// A file on disk, read and sent by the tokio side as a static mount's
     /// files are, so it is never held whole in memory (I-158).
     File(Box<crate::files::Chosen>),
@@ -98,8 +101,10 @@ impl ChunkResult {
 #[pyclass(frozen, name = "Responder", module = "oxbrook._core")]
 pub struct Responder {
     tx: Mutex<Option<oneshot::Sender<Reply>>>,
-    /// Set once a streaming response has started.
-    chunks: Mutex<Option<mpsc::Sender<Bytes>>>,
+    /// Set once a streaming response has started, with the flag that marks
+    /// it abandoned. Made there rather than here, so a whole reply, which is
+    /// most of them, allocates nothing for it.
+    chunks: Mutex<Option<(mpsc::Sender<Bytes>, Arc<AtomicBool>)>>,
     /// Resolves when the response body is dropped. Taken by `notify_disconnect`.
     body_dropped: Mutex<Option<oneshot::Receiver<()>>>,
     /// Lets a long-lived stream learn that its client is gone without polling.
@@ -264,16 +269,18 @@ impl Responder {
     ) -> PyResult<()> {
         let (chunk_tx, chunk_rx) = mpsc::channel::<Bytes>(STREAM_BUFFER);
         let (alive_tx, alive_rx) = oneshot::channel::<()>();
+        let aborted = Arc::new(AtomicBool::new(false));
         self.deliver(Reply {
             status,
             content_type: content_type.to_owned(),
             headers: headers.unwrap_or_default(),
-            body: Body::Stream(chunk_rx, alive_tx),
+            body: Body::Stream(chunk_rx, alive_tx, aborted.clone()),
         })?;
         *self
             .chunks
             .lock()
-            .map_err(|_| PyRuntimeError::new_err("responder lock poisoned"))? = Some(chunk_tx);
+            .map_err(|_| PyRuntimeError::new_err("responder lock poisoned"))? =
+            Some((chunk_tx, aborted));
         *self
             .body_dropped
             .lock()
@@ -290,7 +297,7 @@ impl Responder {
             .chunks
             .lock()
             .map_err(|_| PyRuntimeError::new_err("responder lock poisoned"))?;
-        let Some(tx) = guard.as_ref() else {
+        let Some((tx, _)) = guard.as_ref() else {
             return Ok(ChunkResult::Closed.code());
         };
         Ok(match tx.try_send(Bytes::copy_from_slice(chunk)) {
@@ -329,6 +336,24 @@ impl Responder {
             .chunks
             .lock()
             .map_err(|_| PyRuntimeError::new_err("responder lock poisoned"))? = None;
+        Ok(())
+    }
+
+    /// Close a streaming response as cut short. The chunks already buffered
+    /// are still sent; then the connection is closed (HTTP/1.1) or the stream
+    /// reset (HTTP/2), so the client cannot take the body for complete.
+    fn abort_stream(&self) -> PyResult<()> {
+        let taken = self
+            .chunks
+            .lock()
+            .map_err(|_| PyRuntimeError::new_err("responder lock poisoned"))?
+            .take();
+        if let Some((tx, aborted)) = taken {
+            // Set before the sender drops, which is what closes the channel:
+            // the body reads the flag only after seeing it closed.
+            aborted.store(true, Ordering::Release);
+            drop(tx);
+        }
         Ok(())
     }
 

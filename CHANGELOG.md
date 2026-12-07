@@ -7,6 +7,11 @@ release does not; changes that break existing code are listed under
 
 ## Unreleased
 
+- **Changed: an SSE stream whose source raises is cut, not ended.** The
+  error is logged as before, and the connection is now closed without
+  finishing the body (an HTTP/2 stream is reset), so a proxy or a reader can
+  tell a failed stream from one that finished. `EventSource` reconnects as
+  it did.
 - **Added: `File` and `StreamingResponse`.** A handler returns
   `File(path, filename=...)` to send a file it chose after its own checks,
   such as a download behind `auth=`: the server streams it from disk with
@@ -14,7 +19,8 @@ release does not; changes that break existing code are listed under
   file, and `Content-Disposition` carries any filename. A
   `StreamingResponse(source)` sends an async iterable's chunks as they come,
   waits for a slow client instead of buffering, and closes the source when
-  the client leaves. Both were previously possible only by reading the whole
+  the client leaves; if the source raises, the connection is closed without
+  ending the body, so a client sees a failed download rather than a short one. Both were previously possible only by reading the whole
   body into memory.
 - **Added: `Stream(...)` names a streamed body's media types.**
   `body: BodyStream = Stream("multipart/form-data")` documents the request

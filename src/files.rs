@@ -17,7 +17,6 @@
 //! would cost the CPU every time, and could no longer stream from disk or
 //! answer a range against the bytes there; build tools write these once.
 
-use std::convert::Infallible;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -34,7 +33,7 @@ use hyper::{Response, StatusCode};
 use tokio::io::AsyncReadExt;
 
 use crate::compress::{negotiate, Encoding};
-use crate::server::{full, Out};
+use crate::server::{full, Aborted, Out};
 
 /// (prefix, directory, index, fallback, dotfiles, cache_control,
 /// precompressed) from `oxbrook._files.StaticMount`.
@@ -729,7 +728,7 @@ fn stream(
             Ok(n) => {
                 buffer.truncate(n);
                 Some((
-                    Ok::<_, Infallible>(Frame::data(Bytes::from(buffer))),
+                    Ok::<_, Aborted>(Frame::data(Bytes::from(buffer))),
                     (file, remaining - n as u64),
                 ))
             }

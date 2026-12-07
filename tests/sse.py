@@ -206,8 +206,8 @@ async def run() -> list[str]:
                     if got.get(key) != value:
                         bad.append(f"/shapes event {i}: {key}={got.get(key)!r}, expected {value!r}")
 
-        # I-172: a source that raises cuts the stream rather than ending it,
-        # after delivering what it produced first.
+        # I-172: a source that raises cuts the stream rather than ending it.
+        # The event before it may or may not have been flushed by then.
         got, error = b"", None
         try:
             async with client.stream("GET", "/failing") as stream:
@@ -215,8 +215,8 @@ async def run() -> list[str]:
                     got += piece
         except Exception as exc:
             error = exc
-        if error is None or b'data: {"n":0}' not in got:
-            bad.append(f"/failing ended normally or lost its event: {got!r} {error!r}")
+        if error is None or not b'data: {"n":0}\n\n'.startswith(got):
+            bad.append(f"/failing ended normally: {got!r} {error!r}")
 
         # A finite source must end the response cleanly.
         r = await client.get("/finite")

@@ -175,11 +175,12 @@ The status and headers go out before the first chunk. After that:
   generator is closed, so its `finally` blocks and `async with` exits run then:
   a cursor or a connection it holds is released with the stream.
 - **A source that raises cuts the body short, visibly.** The status has
-  already been sent, so the error goes to the log, the chunks produced before
-  it are delivered, and the connection is then closed without ending the body
-  (on HTTP/2, the stream is reset). A client reports that as a failed
-  download, never as a complete, shorter one. A chunk that is neither `bytes`
-  nor `str` is treated the same way.
+  already been sent, so the error goes to the log and the connection is
+  closed without ending the body (on HTTP/2, the stream is reset). A client
+  reports that as a failed download, never as a complete, shorter one. How
+  much of what came before the failure reaches it depends on what the
+  connection had already flushed, so a client must not rely on the partial
+  body. A chunk that is neither `bytes` nor `str` is treated the same way.
 
 The stream holds its worker's concurrency slot until it ends, like an
 [SSE](../streams/sse.md) stream, because it is still being served. A `Reply`

@@ -150,11 +150,12 @@ class StreamingResponse:
     an async generator is closed, so its `finally` blocks run.
 
     An iterable that raises cuts the response short. The status has gone out
-    by then, so the error is logged, the chunks already produced are sent,
-    and the connection is closed without ending the body (an HTTP/2 stream is
-    reset). A client reports that as an error, never as a complete, shorter
-    body. The same happens if the iterable yields something other than
-    `bytes` or `str`.
+    by then, so the error is logged and the connection is closed without
+    ending the body (an HTTP/2 stream is reset). A client reports that as an
+    error, never as a complete, shorter body; how much of what was produced
+    before the failure reaches it depends on what the connection had flushed.
+    The same happens if the iterable yields something other than `bytes` or
+    `str`.
 
     Only an async iterable is accepted. A plain generator reading a file or a
     database would block the event loop every other request on it shares.

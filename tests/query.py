@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Query parameter binding: types, defaults, optionality, and error shapes."""
+"""Query parameter binding: types, defaults, optionality, and error shapes.
+
+Also header and cookie parameters (I-155), which take the same types and
+constraints and are coerced by the same code, from a different place.
+"""
 import datetime
 import sys
 import threading
@@ -360,8 +364,173 @@ def constraints_checks() -> list[str]:
     return failures
 
 
+def headers_and_cookies_checks() -> list[str]:
+    """I-155: `Header()` and `Cookie()` arguments, coerced in Rust like path
+    and query ones, a 422 when missing or malformed, in OpenAPI under the
+    name the client sends, and tool arguments (headers) or read from the
+    agent's own request (cookies) over MCP. Before, a handler read
+    `request.headers` by hand and none of this held."""
+    from typing import Annotated, Literal
+
+    from oxbrook import Cookie, Header, Router
+    from oxbrook.testing import TestClient
+    from pydantic import BaseModel, Field
+
+    failures: list[str] = []
+
+    def want(cond: bool, msg: str) -> None:
+        if not cond:
+            failures.append(msg)
+
+    seen: list[str | None] = []
+    api = App()
+    tickets = Router()
+
+    # A router's middleware, which a tool call runs as HTTP does; the app's
+    # wraps the `/mcp` request itself.
+    @tickets.middleware
+    async def record(request, call_next):
+        seen.append(request.header("idempotency-key"))
+        return await call_next(request)
+
+    @tickets.post("/tickets", tool=True)
+    async def create(_: Request,
+                     idempotency_key: str | None = Header(None),
+                     x_priority: Annotated[int, Header(), Field(ge=1, le=5)] = 3,
+                     mode: Literal["fast", "slow"] = Header("fast"),
+                     tags: list[str] = Header([], alias="X-Tag"),
+                     theme: str = Cookie("light")):
+        return {"key": idempotency_key, "priority": x_priority, "mode": mode, "tags": tags,
+                "theme": theme}
+
+    api.include(tickets)
+
+    @api.get("/trace")
+    async def trace(request: Request, x_request_id: uuid.UUID = Header(),
+                    session: Annotated[str, Cookie(alias="sid")] = "none"):
+        return {"id": str(x_request_id), "type": type(x_request_id).__name__,
+                "session": session, "cookies": request.cookies}
+
+    with TestClient(api) as client:
+        got = client.post("/tickets").json()
+        want(got == {"key": None, "priority": 3, "mode": "fast", "tags": [], "theme": "light"},
+             f"defaults carried by the markers: {got}")
+        got = client.post("/tickets", headers=[
+            ("IDEMPOTENCY-KEY", "k1"), ("x-priority", "5"), ("mode", "slow"),
+            ("x-tag", "a"), ("X-Tag", "b, c")], cookies={"theme": "dark"}).json()
+        want(got == {"key": "k1", "priority": 5, "mode": "slow", "tags": ["a", "b, c"],
+                     "theme": "dark"}, f"read from the request: {got}")
+
+        for headers, kind in [({"x-priority": "x"}, "header_param_parsing"),
+                              ({"x-priority": "9"}, "less_than_equal"),
+                              ({"mode": "warp"}, "literal_error")]:
+            r = client.post("/tickets", headers=headers)
+            errors = r.json().get("errors") or [{}]
+            want(r.status_code == 422 and errors[0].get("type") == kind
+                 and errors[0].get("loc", [None])[0] == "header",
+                 f"{headers}: {r.status_code} {errors}")
+
+        r = client.get("/trace")
+        errors = r.json().get("errors") or [{}]
+        want(r.status_code == 422 and errors[0].get("loc") == ["header", "x-request-id"]
+             and errors[0].get("type") == "missing", f"a required header: {r.json()}")
+        ident = "F47AC10B-58CC-4372-A567-0E02B2C3D479"
+        got = client.get("/trace", headers={"X-Request-ID": ident,
+                                            "Cookie": "sid=first; other=1; sid=second"}).json()
+        want(got["id"] == ident.lower() and got["type"] == "UUID",
+             f"a UUID header, canonicalised: {got}")
+        want(got["session"] == "first" and got["cookies"].get("sid") == "first",
+             f"the first of a repeated cookie, both ways: {got}")
+
+        spec = client.get("/openapi.json").json()["paths"]
+        params = {p["name"]: p for p in spec["/tickets"]["post"]["parameters"]}
+        want(params.get("idempotency-key", {}).get("in") == "header"
+             and params.get("x-tag", {}).get("in") == "header"
+             and params.get("theme", {}).get("in") == "cookie",
+             f"OpenAPI names and places: {sorted(params)}")
+        want(params.get("x-priority", {}).get("schema", {}).get("maximum") == 5,
+             f"a header's bounds in OpenAPI: {params.get('x-priority')}")
+        trace_params = {p["name"]: p for p in spec["/trace"]["get"]["parameters"]}
+        want(trace_params.get("x-request-id", {}).get("required") is True
+             and trace_params.get("sid", {}).get("in") == "cookie",
+             f"a required header, an aliased cookie: {trace_params}")
+
+        schema = client.mcp("tools/list", {})["tools"][0]["inputSchema"]["properties"]
+        want("idempotency_key" in schema and "theme" not in schema,
+             f"tool arguments: {sorted(schema)}")
+        seen.clear()
+        got = client.call_tool("create", {"idempotency_key": "agent-1", "x_priority": 2},
+                               headers={"Idempotency-Key": "own"})
+        want(got["key"] == "agent-1" and got["priority"] == 2,
+             f"a header given as a tool argument: {got}")
+        want(seen == ["agent-1"], f"middleware must read the argument too: {seen}")
+        got = client.call_tool("create", {}, headers={"Idempotency-Key": "own",
+                                                      "Cookie": "theme=dark"})
+        want(got["key"] == "own" and got["theme"] == "dark",
+             f"left out, read from the agent's request: {got}")
+        for arguments in ({"x_priority": 9}, {"theme": "dark"}, {"mode": "warp"}):
+            try:
+                client.call_tool("create", arguments)
+                failures.append(f"a tool call with {arguments} was accepted")
+            except RuntimeError:
+                pass
+
+    class Body(BaseModel):
+        x: int
+
+    refused = {
+        "Authorization": lambda: _register(
+            lambda _, authorization: None, authorization=(str, Header())),
+        "the Cookie header": lambda: _register(
+            lambda _, cookie: None, cookie=(str, Header())),
+        "a path parameter": lambda: _register(
+            lambda _, item_id: None, path="/x/{item_id}", item_id=(str, Header())),
+        "a list cookie": lambda: _register(
+            lambda _, ids: None, ids=(list[str], Cookie())),
+        "a body model": lambda: _register(lambda _, body: None, body=(Body, Header())),
+        "two reading one header": lambda: _register(
+            lambda _, a, b: None, a=(str, Header(alias="x-a")), b=(str, Header(alias="X-A"))),
+        "a default inside Annotated": lambda: _register(
+            lambda _, a: None, a=(Annotated[str, Header("x")], inspect_empty)),
+        "a bad alias": lambda: Header(alias="x a"),
+        "a constraint Rust cannot check": lambda: _register(
+            lambda _, a: None, a=(Annotated[int, Field(multiple_of=2)], Header())),
+    }
+    for label, attempt in refused.items():
+        try:
+            attempt()
+            failures.append(f"{label} was accepted")
+        except (TypeError, ValueError):
+            pass
+
+    print(f"headers and cookies: {'PASS' if not failures else 'FAIL'}")
+    return failures
+
+
+inspect_empty = __import__("inspect").Parameter.empty
+
+
+def _register(fn, path: str = "/x", **declared) -> None:
+    """Register `fn` with each argument given (annotation, default)."""
+    import inspect
+
+    parameters = [inspect.Parameter("_", inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                                    annotation=Request)]
+    for name, (annotation, default) in declared.items():
+        parameters.append(inspect.Parameter(name, inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                                            annotation=annotation, default=default))
+
+    async def handler(*args, **kwargs):
+        return None
+
+    handler.__signature__ = inspect.Signature(parameters)
+    handler.__annotations__ = {p.name: p.annotation for p in parameters}
+    App().get(path)(handler)
+
+
 def main() -> None:
-    failures = registration_checks() + choices_checks() + constraints_checks()
+    failures = (registration_checks() + choices_checks() + constraints_checks()
+                + headers_and_cookies_checks())
     print(f"registration and choices checks: {'PASS' if not failures else 'FAIL'}")
 
     threading.Thread(target=lambda: app.run(port=PORT), daemon=True).start()

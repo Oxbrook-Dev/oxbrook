@@ -1,7 +1,10 @@
-# Query parameters
+# Parameters
 
 Any handler argument that is not a path parameter and not a pydantic model is a
-query parameter, coerced in Rust alongside path parameters.
+query parameter, coerced in Rust alongside path parameters. Arguments marked
+`Header()` or `Cookie()` are read from the request's headers or cookies
+instead, with the same types, checks and errors; see
+[Headers and cookies](#headers-and-cookies).
 
 ```python
 @app.get("/search")
@@ -126,6 +129,55 @@ On a `list[...]` parameter, constrain the items:
 `multiple_of`, a length on a number, a constraint on the list itself, a
 default inside `Field(...)` — is refused at registration rather than accepted
 and ignored; check it in the handler.
+
+## Headers and cookies
+
+Mark an argument `Header()` or `Cookie()` to read it from the request's
+headers or cookies. Everything above applies unchanged: the types, `Literal`
+and `Enum`, constraints in `Annotated[...]`, and a `422` before Python runs
+when a value is missing or malformed.
+
+```python
+from typing import Annotated
+from uuid import UUID
+
+from oxbrook import Cookie, Header
+from pydantic import Field
+
+@app.post("/tickets", status=201)
+async def create(
+    request: Request,
+    ticket: TicketIn,
+    idempotency_key: str | None = Header(None),
+    x_request_id: UUID = Header(),
+    priority: Annotated[int, Header(alias="X-Priority"), Field(ge=1, le=5)] = 3,
+    theme: str = Cookie("light"),
+): ...
+```
+
+- **The header's name is the argument's**, with `_` written as `-`, matched
+  without regard to case: `idempotency_key` reads `Idempotency-Key`. A
+  cookie's name is the argument's exactly. `alias=` names either outright.
+- **The default goes in the marker**, `Header(None)`, or, with the marker in
+  `Annotated[...]`, as the parameter's own default. With none, the value is
+  required.
+- **`list[T]` collects every occurrence of a header.** A comma inside one
+  value is left alone, since whether it separates values depends on the
+  header. A cookie has one value, so a list is refused; when a client sends
+  a name twice, the first wins, which is the one a browser sends for the most
+  specific path.
+- **A 422 locates the error by the name the client sent**:
+  `["header", "x-request-id"]`, `["cookie", "theme"]`.
+- **`Authorization` is refused.** A route's `auth=` reads it, and a
+  handler reading the credential itself would be one no scheme verifies; take
+  who authenticated with `Depends(principal)`. Read cookies with `Cookie()`
+  rather than the `Cookie` header.
+
+Both appear in the OpenAPI document under the names the client sends, `in:
+header` and `in: cookie`. Over [MCP](../agents.md#arguments), a header
+parameter is a tool argument, so an agent can send a value per call such as
+an idempotency key; a cookie is not, and is read from the agent's own
+request.
 
 ## Cost
 

@@ -64,16 +64,23 @@ def _argument(tool: str, param: Any, value: Any) -> Any:
     return _scalar(tool, param, value)
 
 
+def _text(value: Any) -> str | None:
+    """A JSON scalar as a URL or a header would carry it; None for anything
+    that is not one."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int | str):
+        return str(value)
+    if isinstance(value, float):
+        return repr(value)
+    return None
+
+
 def _scalar(tool: str, param: Any, value: Any) -> Any:
     # JSON gives a value its type already; written out as text, it meets the
     # same parser a query string's does, so both paths accept the same things.
-    if isinstance(value, bool):
-        raw = "true" if value else "false"
-    elif isinstance(value, int | str):
-        raw = str(value)
-    elif isinstance(value, float):
-        raw = repr(value)
-    else:
+    raw = _text(value)
+    if raw is None:
         raise CapabilityError(
             f"{tool}: argument {param.name!r} must be a single value, not {type(value).__name__}"
         )
@@ -146,6 +153,10 @@ class Capability:
         defs: dict[str, Any] = {}
 
         for param in route.params:
+            if param.source == "cookie":
+                # Not an argument: an agent has no cookie per call. Read from
+                # the cookies of its own request, as `invoke` does.
+                continue
             properties[param.name] = _param_schema(param)
             if param.source == "path" or param.presence == "required":
                 required.append(param.name)
@@ -206,7 +217,7 @@ class Capability:
 
     def _split(self, arguments: dict[str, Any]) -> tuple[dict, dict, dict]:
         """Sort flat arguments back into path, query and body."""
-        by_name = {p.name: p for p in self.route.params}
+        by_name = {p.name: p for p in self.route.params if p.source != "cookie"}
         path_and_query: dict[str, Any] = {}
         body: dict[str, Any] = {}
         unknown: dict[str, Any] = {}
@@ -219,6 +230,45 @@ class Capability:
             else:
                 unknown[key] = value
         return path_and_query, body, unknown
+
+    def _header_arguments(self, headers: list | None, sent: dict[str, Any]) -> list | None:
+        """The agent's headers, with each header argument in place of its own.
+
+        Set on the request rather than only passed to the handler, so the
+        router's middleware reads the same value the handler does.
+        """
+        given = [p for p in self.route.params if p.source == "header" and p.name in sent]
+        if not given:
+            return headers
+        replaced = {p.wire for p in given}
+        kept = [(k, v) for k, v in headers or () if k.lower() not in replaced]
+        for param in given:
+            value = sent[param.name]
+            for item in value if isinstance(value, list) else [value]:
+                if item is not None:
+                    kept.append((param.wire, _text(item)))
+        return kept
+
+    def _from_request(self, request: Any, params: dict[str, Any]) -> None:
+        """Header and cookie parameters the call did not give, read from the
+        request as HTTP would: the agent's own headers and cookies."""
+        for param in self.route.params:
+            if param.source not in ("header", "cookie") or param.name in params:
+                continue
+            if param.source == "cookie":
+                raw = request.cookies.get(param.wire)
+            else:
+                raw = request.header(param.wire)
+                if raw is not None and param.repeated:
+                    raw = [raw]
+            if raw is not None:
+                params[param.name] = _argument(self.name, param, raw)
+            elif param.presence == "required":
+                raise CapabilityError(
+                    f"{self.name}: missing required {param.source} {param.wire!r}"
+                )
+            elif param.presence == "null":
+                params[param.name] = None
 
     async def invoke(self, arguments: dict[str, Any], parent: Any = None) -> Any:
         """Call the handler directly, without going back out over HTTP.
@@ -263,6 +313,7 @@ class Capability:
                 path = path.replace(f"{{*{param.name}}}", str(sent[param.name]))
 
         headers = None if parent is None else list(parent.headers.items())
+        headers = self._header_arguments(headers, sent)
         if self.route.form is not None:
             # A real form body, so the route's form binding, and any middleware
             # reading `request.form()`, see what an HTTP client would send.
@@ -296,6 +347,7 @@ class Capability:
                 wait = await limit.shared.take(material)
             if wait is not None:
                 return _limited(wait)
+        self._from_request(request, params)
         target = self.target if self.target is not None else self.route.target
         result = await target(request, **params)
         # Work the tool set aside runs after the `/mcp` response, as it would

@@ -113,7 +113,7 @@ def _parameter(param, components: dict[str, Any]) -> dict[str, Any]:
         schema["default"] = _plain(param.default)
 
     entry = {
-        "name": param.name,
+        "name": param.wire,
         "in": param.source,
         "required": param.source == "path" or param.presence == "required",
         "schema": schema,

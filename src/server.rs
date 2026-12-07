@@ -1632,11 +1632,11 @@ async fn handle(
     };
     let found = state
         .router
-        .find(method, req.uri().path(), req.uri().query());
+        .find(method, req.uri().path(), req.uri().query(), req.headers());
     let found = match found {
         Err(RouteError::NotFound) | Err(RouteError::MethodNotAllowed(_)) if head => state
             .router
-            .find("GET", req.uri().path(), req.uri().query())
+            .find("GET", req.uri().path(), req.uri().query(), req.headers())
             // A HEAD cannot open a socket, so leave upgrade routes to fail.
             .and_then(|m| {
                 if state.router.spec(m.route).websocket {

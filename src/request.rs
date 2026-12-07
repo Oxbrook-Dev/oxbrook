@@ -367,18 +367,11 @@ impl Request {
     #[getter]
     fn cookies<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let dict = PyDict::new(py);
-        for header in self.headers.get_all(hyper::header::COOKIE) {
-            let Ok(raw) = header.to_str() else { continue };
-            for pair in raw.split(';') {
-                let pair = pair.trim();
-                if pair.is_empty() {
-                    continue;
-                }
-                // A cookie with no "=" is malformed; skip it rather than
-                // inventing a name or a value for it.
-                if let Some((name, value)) = pair.split_once('=') {
-                    dict.set_item(name.trim(), value.trim())?;
-                }
+        // The first of a repeated name, as a `Cookie()` parameter reads it:
+        // a browser sends the cookie with the most specific path first.
+        for (name, value) in crate::router::cookie_pairs(&self.headers) {
+            if !dict.contains(name)? {
+                dict.set_item(name, value)?;
             }
         }
         Ok(dict)

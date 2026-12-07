@@ -32,6 +32,7 @@ from ._depends import bind as bind_dependencies
 from ._errors import HTTPError
 from ._forms import Form, has_files
 from ._middleware import Reply
+from ._params import REFUSED_HEADERS, Cookie, Header, wire_name
 from ._response import File, Response, StreamingResponse
 from ._schema import (
     HAVE_PYDANTIC,
@@ -63,12 +64,15 @@ _SUPPORTED: dict[Any, str] = {
 
 _EMPTY = inspect.Parameter.empty
 
+#: RFC 9110's token: what a header name and a cookie name may be made of.
+_TOKEN = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
+
 
 @dataclass(slots=True)
 class ParamInfo:
     name: str
     kind: str
-    source: str  # "path" or "query"
+    source: str  # "path", "query", "header" or "cookie"
     presence: str  # "required", "omit" or "null"
     annotation: Any = str
     default: Any = None
@@ -83,6 +87,14 @@ class ParamInfo:
     """`ge`, `max_length`, `pattern` and the rest, from `Annotated[...]`."""
     description: str | None = None
     """From `Field(description=...)`, for OpenAPI and tool schemas."""
+    key: str | None = None
+    """What the request calls it, when that is not `name`: a header's
+    lowercased name, or a cookie's."""
+
+    @property
+    def wire(self) -> str:
+        """The name the client sends: a header, a cookie, or the name itself."""
+        return self.key or self.name
 
     def bounds_spec(self) -> tuple | None:
         """The bounds as Rust takes them: (ge, gt, le, lt, min, max, pattern)."""
@@ -97,7 +109,7 @@ class ParamInfo:
         """The tuple the Rust router expects."""
         choices = None if self.choices is None else [str(c) for c in self.choices]
         return (self.name, self.kind, self.source, self.presence, self.repeated, choices,
-                self.bounds_spec())
+                self.bounds_spec(), self.wire)
 
 
 @dataclass(slots=True)
@@ -221,7 +233,7 @@ def _constraints(where: str, source: str, name: str, annotation: Any, kind: str,
     is refused here instead: a handler declared `multiple_of=2` and handed 3
     is worse than one that never claimed it.
     """
-    found = _metadata(annotation)
+    found = tuple(m for m in _metadata(annotation) if not isinstance(m, Header | Cookie))
     if not found:
         return None, None
 
@@ -268,6 +280,29 @@ def _constraints(where: str, source: str, name: str, annotation: Any, kind: str,
             else:
                 raise refuse(repr(item))
     return bounds or None, description
+
+
+def _param_marker(where: str, name: str, default: Any, annotation: Any) -> tuple[Any, Any]:
+    """(the `Header()` or `Cookie()` an argument declares, its real default).
+
+    A marker is the parameter's default, carrying the real one inside it, or
+    sits in `Annotated[...]`, with the real default given as the parameter's.
+    """
+    inside = [m for m in _metadata(annotation) if isinstance(m, Header | Cookie)]
+    if isinstance(default, Header | Cookie):
+        if inside:
+            raise TypeError(f"{where}: {name!r} declares where it is read from twice")
+        return default, default.default
+    if len(inside) > 1:
+        raise TypeError(f"{where}: {name!r} declares where it is read from twice")
+    if inside:
+        if inside[0].default is not _EMPTY:
+            raise TypeError(
+                f"{where}: {name!r} has a default inside {type(inside[0]).__name__}(...) in "
+                f"Annotated; give it as the parameter's default instead"
+            )
+        return inside[0], default
+    return None, default
 
 
 def _kind(annotation: Any, where: str, name: str) -> tuple[str, tuple | None, Any] | None:
@@ -327,6 +362,23 @@ def bind_status(fn: Callable[..., Any], status: int) -> Callable[..., Any]:
         if isinstance(result, Reply | Response | SSE | File | StreamingResponse):
             return result
         return Reply(result, status=status)
+
+    handler.__name__ = getattr(fn, "__name__", "handler")
+    handler.__qualname__ = getattr(fn, "__qualname__", "handler")
+    return handler
+
+
+def bind_defaults(fn: Callable[..., Any], defaults: dict[str, Any]) -> Callable[..., Any]:
+    """Supply the defaults that `Header(None)` and `Cookie("light")` carry.
+
+    The handler's own default for such an argument is the marker, so an
+    absent header left to Python would arrive as `Header(None)` itself.
+    """
+
+    async def handler(*args, **params):
+        for name, value in defaults.items():
+            params.setdefault(name, value)
+        return await fn(*args, **params)
 
     handler.__name__ = getattr(fn, "__name__", "handler")
     handler.__qualname__ = getattr(fn, "__qualname__", "handler")
@@ -460,6 +512,7 @@ def _build_target(
     enums: dict[str, Any] | None = None,
     status: int | None = None,
     stream_types: Any = None,
+    defaults: dict[str, Any] | None = None,
 ) -> Callable[..., Any]:
     """Layer body validation and dependency resolution around the handler.
 
@@ -471,6 +524,8 @@ def _build_target(
         target = bind_status(target, status)
     if enums:
         target = bind_enums(target, enums)
+    if defaults:
+        target = bind_defaults(target, defaults)
     if body is not None:
         target = bind_body(target, *body)
     elif form is not None:
@@ -562,6 +617,12 @@ def build_route(
 
     params: list[ParamInfo] = []
     for name, is_wildcard in declared:
+        marker, _ = _param_marker(where, name, accepted[name].default, extras.get(name))
+        if marker is not None:
+            raise TypeError(
+                f"{where}: {name!r} is in the path, so it cannot also be read from a "
+                f"{marker.source}; rename one of them"
+            )
         annotation = hints.get(name, str)
         if is_wildcard and annotation is not str:
             raise TypeError(
@@ -598,6 +659,12 @@ def build_route(
             dependencies[name] = param.default
             continue
         annotation = hints.get(name, _EMPTY)
+        marker, default = _param_marker(where, name, param.default, extras.get(name))
+        if marker is not None and (annotation is BodyStream or is_model(annotation)):
+            raise TypeError(
+                f"{where}: {name!r} is read from a {marker.source}, so it takes a value "
+                f"such as str or int, not a body"
+            )
 
         if annotation is BodyStream:
             if websocket:
@@ -655,9 +722,10 @@ def build_route(
             body = (name, annotation)
             continue
 
+        source = "query" if marker is None else marker.source
         if annotation is _EMPTY:
             raise TypeError(
-                f"{where}: query parameter {name!r} needs a type annotation. "
+                f"{where}: {source} parameter {name!r} needs a type annotation. "
                 f"Use one of: {', '.join(t.__name__ for t in _SUPPORTED)}"
             )
 
@@ -673,13 +741,36 @@ def build_route(
             raise TypeError(
                 f"{where}: {name!r} is annotated "
                 f"{getattr(base, '__name__', base)!r}, which is not supported as a "
-                f"query parameter. Use one of: "
+                f"{source} parameter. Use one of: "
                 f"{', '.join(t.__name__ for t in _SUPPORTED)}, a Literal, an Enum{extra}"
             )
         kind, choices, cls = found
-        bounds, description = _constraints(where, "query", name, extras.get(name), kind, choices)
+        bounds, description = _constraints(where, source, name, extras.get(name), kind, choices)
+        key = None
+        if marker is not None:
+            key = wire_name(marker, name)
+            if source == "header" and key in REFUSED_HEADERS:
+                raise TypeError(
+                    f"{where}: {name!r} reads the {key!r} header, which a Header() "
+                    f"parameter cannot: {REFUSED_HEADERS[key]}"
+                )
+            if not _TOKEN.match(key):
+                raise TypeError(
+                    f"{where}: {name!r} reads {source} {key!r}, which is not a valid "
+                    f"{source} name; give one with alias="
+                )
+            if source == "cookie" and repeated:
+                raise TypeError(
+                    f"{where}: cookie parameter {name!r} is a list, but a cookie has one "
+                    f"value"
+                )
+            clash = next((p.name for p in params if p.source == source and p.wire == key), None)
+            if clash is not None:
+                raise TypeError(
+                    f"{where}: {clash!r} and {name!r} both read {source} {key!r}"
+                )
 
-        if param.default is not _EMPTY:
+        if default is not _EMPTY:
             # Leave it out of the kwargs and let Python apply the default.
             presence = "omit"
         elif optional:
@@ -691,16 +782,17 @@ def build_route(
             ParamInfo(
                 name,
                 kind,
-                "query",
+                source,
                 presence,
                 annotation=base,
-                default=None if param.default is _EMPTY else param.default,
+                default=None if default is _EMPTY else default,
                 optional=optional,
                 repeated=repeated,
                 choices=choices,
                 enum=cls,
                 bounds=bounds,
                 description=description,
+                key=key,
             )
         )
 
@@ -722,6 +814,11 @@ def build_route(
 
     doc = inspect.getdoc(fn) or ""
     summary, _, description = doc.partition("\n\n")
+    # Defaults given inside a marker, `Header(None)`, which Python cannot apply.
+    carried = {
+        p.name: p.default for p in params
+        if p.presence == "omit" and isinstance(accepted[p.name].default, Header | Cookie)
+    }
 
     # One slot per blocking route; the app it is registered on fills it.
     slot = _blocking.Slot() if blocking else None
@@ -732,7 +829,7 @@ def build_route(
         fn=fn,
         target=_build_target(fn, body, form, stream, dependencies, slot,
                              {p.name: p.enum for p in params if p.enum is not None}, status,
-                             stream_types),
+                             stream_types, carried),
         params=params,
         body=body,
         form=None if form is None else form[:2],

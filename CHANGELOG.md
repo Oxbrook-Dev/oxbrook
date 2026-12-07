@@ -7,6 +7,17 @@ release does not; changes that break existing code are listed under
 
 ## Unreleased
 
+- **Added: `Header()` and `Cookie()` parameters.**
+  `idempotency_key: str | None = Header(None)` reads the `Idempotency-Key`
+  header, and `theme: str = Cookie("light")` a cookie, coerced and checked in
+  Rust like a query parameter: the same types, `Literal` and `Enum`,
+  constraints, and a `422` located by the header's or cookie's name. Both
+  appear in the OpenAPI document. A header parameter is a tool argument over
+  MCP; a cookie is read from the agent's own request. Reading
+  `Authorization` this way is refused, since `auth=` owns it.
+- **Changed: `request.cookies` keeps the first value of a repeated name**,
+  where it kept the last. A browser sends the cookie with the most specific
+  path first, and a `Cookie()` parameter reads the same one.
 - **Changed: an SSE stream whose source raises is cut, not ended.** The
   error is logged as before, and the connection is now closed without
   finishing the body (an HTTP/2 stream is reset), so a proxy or a reader can

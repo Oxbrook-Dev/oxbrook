@@ -74,7 +74,10 @@ uv run oxbrook settings app.main:app       # list the settings and what is missi
 
 5. **Parameters:** a pydantic model argument is the JSON body; scalar
    arguments are path parameters if named in the path, query parameters
-   otherwise. Use `Depends(...)` for shared setup and teardown; see the
+   otherwise. Read a header or a cookie as an argument with
+   `idempotency_key: str | None = Header(None)` or
+   `theme: str = Cookie("light")`, not from `request.headers`; never read
+   `Authorization` yourself, use the route's `auth=`. Use `Depends(...)` for shared setup and teardown; see the
    dependencies guide, as its rules are not FastAPI's.
 
 6. **Configuration** goes in `app/settings.py` as fields on `AppSettings`,
@@ -98,7 +101,7 @@ uv run oxbrook settings app.main:app       # list the settings and what is missi
 
 | Task | Page |
 |---|---|
-| Routes, path and query parameters | `guide/routing.md`, `guide/parameters.md` |
+| Routes; path, query, header and cookie parameters | `guide/routing.md`, `guide/parameters.md` |
 | Request bodies, forms, uploads | `guide/bodies.md`, `guide/forms.md` |
 | Organizing routes across modules | `guide/routers.md` |
 | A database | `guide/database.md`, `guide/lifespan.md` |

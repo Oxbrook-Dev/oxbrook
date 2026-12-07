@@ -26,6 +26,11 @@ async def me(request: Request):
 | `after_response(fn, *args, **kwargs)` | run `fn` once the response is sent; see [Work after the response](after-response.md) |
 | `client` | the client's IP address, through [trusted proxies](rate-limits.md#behind-a-proxy) |
 
+For a header or cookie the handler depends on, declare it as an argument
+instead, `Header()` or `Cookie()`: it is coerced and checked before the
+handler runs and appears in the OpenAPI document. See
+[Headers and cookies](parameters.md#headers-and-cookies).
+
 ## Headers are lazy
 
 Headers stay in hyper's own map until Python asks for them. `request.header(name)`
@@ -77,4 +82,5 @@ returns the same bytes.
 ## Repeated headers
 
 Repeated headers are joined with `", "`, as HTTP itself defines. `Cookie` is
-parsed for you into `request.cookies`.
+parsed for you into `request.cookies`; a name sent twice keeps its first
+value, the one a browser sends for the cookie with the most specific path.

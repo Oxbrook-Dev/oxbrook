@@ -51,6 +51,14 @@ outside its set or an impossible date comes back to the agent as an error
 before the handler runs. Body fields are validated by the route's pydantic
 model, as over HTTP.
 
+A [`Header()` parameter](guide/parameters.md#headers-and-cookies) is a tool
+argument like a query parameter, so an agent can send a value per call, such
+as an idempotency key. The value is also set as that header on the request
+the tool runs with, so a router's middleware reads what the handler does; one
+the agent leaves out is read from the headers of its own `/mcp` request. A
+`Cookie()` parameter is not an argument, since an agent has no cookie per
+call, and is read from the agent's own request.
+
 ## Middleware, errors and auth
 
 A tool call arrives as a `POST` to `/mcp`, so the app's middleware runs around

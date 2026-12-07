@@ -22,6 +22,10 @@ description: API reference for Request, Response, Reply, forms and uploads, Body
 
 ::: oxbrook.Form
 
+::: oxbrook.Header
+
+::: oxbrook.Cookie
+
 ::: oxbrook.BodyStream
 
 ::: oxbrook.Stream

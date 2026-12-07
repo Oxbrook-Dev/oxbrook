@@ -11,6 +11,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 
+use hyper::HeaderMap;
 use matchit::Router as Matcher;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -72,6 +73,8 @@ impl ParamKind {
 pub enum Source {
     Path,
     Query,
+    Header,
+    Cookie,
 }
 
 impl Source {
@@ -79,6 +82,8 @@ impl Source {
         match name {
             "path" => Some(Self::Path),
             "query" => Some(Self::Query),
+            "header" => Some(Self::Header),
+            "cookie" => Some(Self::Cookie),
             _ => None,
         }
     }
@@ -87,6 +92,8 @@ impl Source {
         match self {
             Self::Path => "path",
             Self::Query => "query",
+            Self::Header => "header",
+            Self::Cookie => "cookie",
         }
     }
 }
@@ -135,7 +142,12 @@ pub enum ParamValue {
 }
 
 pub struct ParamSpec {
+    /// The handler's argument.
     pub name: String,
+    /// What the request calls it: the same as `name` for a path or query
+    /// parameter, a lowercased header name, or a cookie's name. Errors are
+    /// located by it, since it is what the client sent.
+    key: String,
     kind: ParamKind,
     source: Source,
     presence: Presence,
@@ -274,6 +286,8 @@ pub struct RouteSpec {
     pub params: Vec<ParamSpec>,
     /// Skip query-string parsing entirely for routes that declare none.
     has_query: bool,
+    /// The same for the `Cookie` header, the one header that needs parsing.
+    has_cookies: bool,
     /// Handled by the upgrade path rather than the ordinary reply path.
     pub websocket: bool,
     /// Has an authorizer that must approve the upgrade first.
@@ -338,7 +352,8 @@ pub struct Matched {
     pub file: Option<String>,
 }
 
-/// (name, type, source, presence, repeated, choices, bounds) from the Python side.
+/// (name, type, source, presence, repeated, choices, bounds, key) from the
+/// Python side.
 pub type SpecTuple = (
     String,
     String,
@@ -347,6 +362,7 @@ pub type SpecTuple = (
     bool,
     Option<Vec<String>>,
     Option<BoundsTuple>,
+    String,
 );
 
 /// (method, path, params, websocket, gated, body, cancellable), where `body`
@@ -380,6 +396,7 @@ impl Router {
             let mut spec = RouteSpec {
                 params: Vec::new(),
                 has_query: false,
+                has_cookies: false,
                 websocket: *websocket,
                 gated: *gated,
                 streaming,
@@ -387,7 +404,7 @@ impl Router {
                 cancellable: *cancellable,
                 mount: None,
             };
-            for (name, kind, source, presence, repeated, choices, bounds) in params {
+            for (name, kind, source, presence, repeated, choices, bounds, key) in params {
                 let kind = ParamKind::parse(kind)
                     .ok_or_else(|| format!("unsupported parameter type {kind:?} for {name:?}"))?;
                 let source = Source::parse(source)
@@ -395,8 +412,14 @@ impl Router {
                 let presence = Presence::parse(presence)
                     .ok_or_else(|| format!("unknown parameter presence {presence:?}"))?;
                 spec.has_query |= source == Source::Query;
+                spec.has_cookies |= source == Source::Cookie;
                 spec.params.push(ParamSpec {
                     name: name.clone(),
+                    key: if source == Source::Header {
+                        key.to_ascii_lowercase()
+                    } else {
+                        key.clone()
+                    },
                     kind,
                     source,
                     presence,
@@ -424,6 +447,7 @@ impl Router {
                 specs.push(RouteSpec {
                     params: Vec::new(),
                     has_query: false,
+                    has_cookies: false,
                     websocket: false,
                     gated: false,
                     streaming: false,
@@ -456,6 +480,7 @@ impl Router {
         method: &str,
         path: &str,
         query: Option<&str>,
+        headers: &HeaderMap,
     ) -> Result<Matched, RouteError> {
         let Some(matcher) = self.by_method.get(method) else {
             return Err(self.other_methods(method, path));
@@ -492,17 +517,34 @@ impl Router {
         } else {
             Vec::new()
         };
+        let cookies: Vec<(&str, &str)> = if spec.has_cookies {
+            cookie_pairs(headers).collect()
+        } else {
+            Vec::new()
+        };
 
         let mut params = Vec::with_capacity(spec.params.len());
         for param in &spec.params {
             if param.repeated {
                 // Every occurrence, in the order the client sent them.
                 let mut items = Vec::new();
-                for (key, value) in &pairs {
-                    if key == &param.name {
+                if param.source == Source::Header {
+                    // One item per occurrence of the header. A comma inside
+                    // one is left alone: whether it separates values is the
+                    // header's own grammar, which a list[str] does not know.
+                    for value in headers.get_all(param.key.as_str()) {
+                        let value = String::from_utf8_lossy(value.as_bytes());
                         items.push(
-                            coerce(value, param).map_err(|e| RouteError::BadParam(route, e))?,
+                            coerce(&value, param).map_err(|e| RouteError::BadParam(route, e))?,
                         );
+                    }
+                } else {
+                    for (key, value) in &pairs {
+                        if key == &param.key {
+                            items.push(
+                                coerce(value, param).map_err(|e| RouteError::BadParam(route, e))?,
+                            );
+                        }
                     }
                 }
                 params.push(match (items.is_empty(), param.presence) {
@@ -511,7 +553,7 @@ impl Router {
                             route,
                             ParamError {
                                 source: param.source.label(),
-                                name: param.name.clone(),
+                                name: param.key.clone(),
                                 error_type: "missing",
                                 msg: "Field required".to_owned(),
                                 input: None,
@@ -528,15 +570,30 @@ impl Router {
             let decoded;
             let raw = match param.source {
                 Source::Path => {
-                    decoded = found.params.get(&param.name).map(decode_path);
+                    decoded = found.params.get(&param.key).map(decode_path);
                     decoded.as_deref()
                 }
                 // First wins on a repeated key unless the handler asked for a
                 // list, which is what `repeated` above handles.
                 Source::Query => pairs
                     .iter()
-                    .find(|(k, _)| k == &param.name)
+                    .find(|(k, _)| k == &param.key)
                     .map(|(_, v)| v.as_str()),
+                // Read as Latin-1 would mangle and as UTF-8 would refuse: a
+                // value that is not UTF-8 is coerced from its lossy text, so
+                // a str parameter still gets something and a typed one a 422.
+                Source::Header => {
+                    decoded = headers
+                        .get(param.key.as_str())
+                        .map(|v| String::from_utf8_lossy(v.as_bytes()));
+                    decoded.as_deref()
+                }
+                // The first of a repeated name, which a browser sends for the
+                // cookie with the most specific path.
+                Source::Cookie => cookies
+                    .iter()
+                    .find(|(k, _)| *k == param.key)
+                    .map(|(_, v)| *v),
             };
 
             let value = match raw {
@@ -549,7 +606,7 @@ impl Router {
                             route,
                             ParamError {
                                 source: param.source.label(),
-                                name: param.name.clone(),
+                                name: param.key.clone(),
                                 error_type: "missing",
                                 msg: "Field required".to_owned(),
                                 input: None,
@@ -586,6 +643,21 @@ impl Router {
     }
 }
 
+/// Every `name=value` pair in the request's `Cookie` headers, in the order
+/// sent. A pair with no `=` is malformed and skipped rather than given an
+/// invented name or value; a header that is not visible ASCII is skipped too,
+/// as RFC 6265 allows nothing else in one.
+pub(crate) fn cookie_pairs(headers: &HeaderMap) -> impl Iterator<Item = (&str, &str)> {
+    headers
+        .get_all(hyper::header::COOKIE)
+        .iter()
+        .filter_map(|header| header.to_str().ok())
+        .flat_map(|raw| raw.split(';'))
+        .filter_map(|pair| pair.split_once('='))
+        .map(|(name, value)| (name.trim(), value.trim()))
+        .filter(|(name, _)| !name.is_empty())
+}
+
 /// Percent-decode one path segment.
 ///
 /// Query values have always been decoded, by `form_urlencoded`; path
@@ -614,7 +686,7 @@ fn coerce(raw: &str, param: &ParamSpec) -> Result<ParamValue, ParamError> {
     if let Some((error_type, msg)) = param.bounds.as_ref().and_then(|b| b.check(&value)) {
         return Err(ParamError {
             source: param.source.label(),
-            name: param.name.clone(),
+            name: param.key.clone(),
             error_type,
             msg,
             input: Some(raw.to_owned()),
@@ -634,7 +706,7 @@ fn coerce(raw: &str, param: &ParamSpec) -> Result<ParamValue, ParamError> {
     }
     Err(ParamError {
         source: param.source.label(),
-        name: param.name.clone(),
+        name: param.key.clone(),
         error_type: "literal_error",
         msg: format!("Input should be {}", one_of(choices)),
         input: Some(raw.to_owned()),
@@ -669,6 +741,7 @@ pub fn coerce_param(
         .ok_or_else(|| PyValueError::new_err(format!("unsupported parameter type {kind:?}")))?;
     let spec = ParamSpec {
         name: String::new(),
+        key: String::new(),
         kind,
         source: Source::Query,
         presence: Presence::Required,
@@ -703,10 +776,12 @@ pub fn pattern_error(pattern: &str) -> Option<String> {
 fn coerce_kind(raw: &str, param: &ParamSpec) -> Result<ParamValue, ParamError> {
     let bad = || ParamError {
         source: param.source.label(),
-        name: param.name.clone(),
+        name: param.key.clone(),
         error_type: match param.source {
             Source::Path => "path_param_parsing",
             Source::Query => "query_param_parsing",
+            Source::Header => "header_param_parsing",
+            Source::Cookie => "cookie_param_parsing",
         },
         msg: format!("Input should be a valid {}", param.kind.label()),
         input: Some(raw.to_owned()),

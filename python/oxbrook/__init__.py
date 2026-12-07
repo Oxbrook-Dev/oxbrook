@@ -22,6 +22,7 @@ from ._limits import RateLimit
 from ._logging import JsonFormatter, json_logging
 from ._metrics import Metrics
 from ._middleware import Reply
+from ._params import Cookie, Header
 from ._redis import Consumer, Message, RedisBackend
 from ._response import File, Response, StreamingResponse
 from ._routers import Router
@@ -51,12 +52,14 @@ __all__ = [
     "CapabilityError",
     "Compression",
     "Consumer",
+    "Cookie",
     "Depends",
     "Event",
     "File",
     "Form",
     "FormData",
     "HTTPError",
+    "Header",
     "Health",
     "JsonFormatter",
     "Message",

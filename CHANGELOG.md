@@ -5,94 +5,94 @@ top. While the version is `0.x`, a minor release may change the API and a patch
 release does not; changes that break existing code are listed under
 **Breaking** in the release that makes them.
 
-## Unreleased
+## 0.5.0 — 2026-12-07
 
-- **Added: `Header()` and `Cookie()` parameters.**
-  `idempotency_key: str | None = Header(None)` reads the `Idempotency-Key`
-  header, and `theme: str = Cookie("light")` a cookie, coerced and checked in
-  Rust like a query parameter: the same types, `Literal` and `Enum`,
-  constraints, and a `422` located by the header's or cookie's name. Both
-  appear in the OpenAPI document. A header parameter is a tool argument over
-  MCP; a cookie is read from the agent's own request. Reading
-  `Authorization` this way is refused, since `auth=` owns it.
-- **Changed: `request.cookies` keeps the first value of a repeated name**,
-  where it kept the last. A browser sends the cookie with the most specific
-  path first, and a `Cookie()` parameter reads the same one.
-- **Changed: an SSE stream whose source raises is cut, not ended.** The
-  error is logged as before, and the connection is now closed without
-  finishing the body (an HTTP/2 stream is reset), so a proxy or a reader can
-  tell a failed stream from one that finished. `EventSource` reconnects as
-  it did.
-- **Added: `File` and `StreamingResponse`.** A handler returns
-  `File(path, filename=...)` to send a file it chose after its own checks,
-  such as a download behind `auth=`: the server streams it from disk with
-  `ETag`, `Last-Modified`, `304`, ranges and `HEAD`, as it does a static
-  file, and `Content-Disposition` carries any filename. A
-  `StreamingResponse(source)` sends an async iterable's chunks as they come,
-  waits for a slow client instead of buffering, and closes the source when
-  the client leaves; if the source raises, the connection is closed without
-  ending the body, so a client sees a failed download rather than a short one. Both were previously possible only by reading the whole
-  body into memory.
-- **Added: `Stream(...)` names a streamed body's media types.**
-  `body: BodyStream = Stream("multipart/form-data")` documents the request
-  body as a form, so the documentation page sends one to a route that reads
-  `body.parts()`, and answers `415` to any other content type before the
-  handler runs. A `BodyStream` without it is still documented as
-  `application/octet-stream`.
-- **Added: `status=` and `responses=` on routes.** `@app.post("/notes",
-  status=201)` sends a plain return value with that status and documents it
-  as the success response; `responses={404: "No such note"}` documents the
-  errors a route raises. A handler annotated `-> None` is documented as
-  `204`, and `429` with `Retry-After` appears wherever a rate limit applies.
-  `oxbrook new` and the guides use `status=` where they returned
-  `Reply(..., status=201)`.
 - **Breaking: a lifespan may not yield `keys`, `items`, `values` or `get`.**
   `request.state.keys` is the state's own mapping method, so a value yielded
   under one of those names was unreachable by attribute, and nothing said so
   until the method was used as the value. Startup now fails naming the key.
-- **Fixed: a tool call's path and query arguments were not checked.** An
-  agent's `"abc"` reached a handler parameter declared `int`, and an
-  impossible date reached one declared `date`. Arguments now pass the same
-  coercion as a URL's values, in Rust, and a bad one is a tool error before
-  the handler runs.
-- **Added: `Literal` and `Enum` path and query parameters.** The allowed
-  values are checked in Rust, a value outside them is a `422`, an `Enum`
-  parameter receives the member, and the values appear in OpenAPI and tool
-  schemas as an `enum`.
-- **`oxbrook new` writes a `create_app()` factory.** Settings reach handlers
-  as `request.state.settings` instead of a module-level instance imported by
-  name, which no test could replace. A test builds its own app with
-  `create_app(AppSettings(...))`; the configuration guide shows the pattern.
-- **Added: constraints on path and query parameters.** `ge`, `gt`, `le`,
-  `lt`, `min_length`, `max_length` and `pattern` in `Annotated[...]`, from
-  `Field(...)` or `annotated_types`, are checked in Rust (a `422` with
-  pydantic's error type and message), shown in OpenAPI and tool schemas, and
-  applied to tool calls. They used to be accepted and ignored.
 - **Breaking: other `Annotated` metadata on a path or query parameter is
   refused.** `multiple_of`, a length on a number, a constraint on a list
   itself or a default inside `Field(...)` raises `TypeError` at registration
   instead of registering and doing nothing.
-- **Docs: repository files are linked.** Pages that named an example or a
-  test by its path in the repository now link it on GitHub at the release's
-  tag, and the steps that needed a clone of the repository (`make up`) say so
-  or give a command that works without one.
-- **`oxbrook routes` shows rate limits and the probes.** Each route's own
-  limit is in its notes, an app-wide one is stated under the table, and
-  `/livez`, `/readyz` and `/metrics` are listed, since they are served on the
-  same port without a route. In `--json`, a note can now contain a comma; in
-  the table, notes are separated by `; `.
-- **Fixed: an application's own logs were dropped under `oxbrook run`.**
-  `--log-level` set only Oxbrook's loggers, so an app's INFO lines never
-  printed and its DEBUG lines could not be turned on. It now sets the root
-  logger too, when the command is the one configuring logging.
+- **Added: `Header()` and `Cookie()` parameters.** `idempotency_key: str |
+  None = Header(None)` reads the `Idempotency-Key` header, and `theme: str =
+  Cookie("light")` a cookie, coerced and checked in Rust like a query
+  parameter: the same types, `Literal` and `Enum`, constraints, and a `422`
+  located by the header's or cookie's name. Both appear in the OpenAPI
+  document. A header parameter is a tool argument over MCP; a cookie is read
+  from the agent's own request. Reading `Authorization` this way is refused,
+  since `auth=` owns it.
+- **Added: `File` and `StreamingResponse`.** A handler returns `File(path,
+  filename=...)` to send a file it chose after its own checks, such as a
+  download behind `auth=`: the server streams it from disk with `ETag`,
+  `Last-Modified`, `304`, ranges and `HEAD`, as it does a static file, and
+  `Content-Disposition` carries any filename. A `StreamingResponse(source)`
+  sends an async iterable's chunks as they come, waits for a slow client
+  instead of buffering, and closes the source when the client leaves; if the
+  source raises, the connection is closed without ending the body, so a client
+  sees a failed download rather than a short one. Both were previously
+  possible only by reading the whole body into memory.
+- **Added: `Stream(...)` names a streamed body's media types.** `body:
+  BodyStream = Stream("multipart/form-data")` documents the request body as a
+  form, so the documentation page sends one to a route that reads
+  `body.parts()`, and answers `415` to any other content type before the
+  handler runs. A `BodyStream` without it is still documented as
+  `application/octet-stream`.
+- **Added: `status=` and `responses=` on routes.** `@app.post("/notes",
+  status=201)` sends a plain return value with that status and documents it as
+  the success response; `responses={404: "No such note"}` documents the errors
+  a route raises. A handler annotated `-> None` is documented as `204`, and
+  `429` with `Retry-After` appears wherever a rate limit applies. `oxbrook
+  new` and the guides use `status=` where they returned `Reply(...,
+  status=201)`.
+- **Added: `Literal` and `Enum` path and query parameters.** The allowed
+  values are checked in Rust, a value outside them is a `422`, an `Enum`
+  parameter receives the member, and the values appear in OpenAPI and tool
+  schemas as an `enum`.
+- **Added: constraints on path and query parameters.** `ge`, `gt`, `le`, `lt`,
+  `min_length`, `max_length` and `pattern` in `Annotated[...]`, from
+  `Field(...)` or `annotated_types`, are checked in Rust (a `422` with
+  pydantic's error type and message), shown in OpenAPI and tool schemas, and
+  applied to tool calls. They used to be accepted and ignored.
 - **Added: a `verify` function can take the request.** `APIKey`, `Bearer` and
   `Basic` pass the request by keyword to a `verify` that declares a `request`
   parameter, so a credential can be looked up through the worker loop's pool
   in `request.state`. Without it, a lookup had nowhere loop-safe to find a
   database connection.
+- **Changed: `request.cookies` keeps the first value of a repeated name**,
+  where it kept the last. A browser sends the cookie with the most specific
+  path first, and a `Cookie()` parameter reads the same one.
+- **Changed: an SSE stream whose source raises is cut, not ended.** The error
+  is logged as before, and the connection is now closed without finishing the
+  body (an HTTP/2 stream is reset), so a proxy or a reader can tell a failed
+  stream from one that finished. `EventSource` reconnects as it did.
+- **Changed: `oxbrook new` writes a `create_app()` factory.** Settings reach
+  handlers as `request.state.settings` instead of a module-level instance
+  imported by name, which no test could replace. A test builds its own app
+  with `create_app(AppSettings(...))`; the configuration guide shows the
+  pattern.
+- **Changed: `oxbrook routes` shows rate limits and the probes.** Each route's
+  own limit is in its notes, an app-wide one is stated under the table, and
+  `/livez`, `/readyz` and `/metrics` are listed, since they are served on the
+  same port without a route. In `--json`, a note can now contain a comma; in
+  the table, notes are separated by `; `.
+- **Fixed: a tool call's path and query arguments were not checked.** An
+  agent's `"abc"` reached a handler parameter declared `int`, and an
+  impossible date reached one declared `date`. Arguments now pass the same
+  coercion as a URL's values, in Rust, and a bad one is a tool error before
+  the handler runs.
+- **Fixed: an application's own logs were dropped under `oxbrook run`.**
+  `--log-level` set only Oxbrook's loggers, so an app's INFO lines never
+  printed and its DEBUG lines could not be turned on. It now sets the root
+  logger too, when the command is the one configuring logging.
 - **Fixed: durable topics warned with redis-py 8.2.** The Redis client behind
   durable topics was given redis-py's synchronous retry policy, which redis-py
   8.2 replaces on first use with a `UserWarning`. It now gets the asyncio one.
+- **Docs: repository files are linked.** Pages that named an example or a test
+  by its path in the repository now link it on GitHub at the release's tag,
+  and the steps that needed a clone of the repository (`make up`) say so or
+  give a command that works without one.
 
 ## 0.4.1 — 2026-12-06
 

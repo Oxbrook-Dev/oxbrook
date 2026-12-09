@@ -21,6 +21,12 @@ release does not; changes that break existing code are listed under
   sent.** An authorizer's accepting reply used to lose them; they now go out
   with the `101`. The socket's handler runs on the same worker loop as its
   authorizer.
+- **Fixed: a script that calls `app.run()` and goes on gets Ctrl-C back.**
+  The server's handlers for `SIGINT` and `SIGTERM` used to stay for the life
+  of the process, so after `run()` returned the script ignored Ctrl-C and a
+  second `run()` ignored both. Python's handlers are now installed for the
+  server's life and the previous ones restored after it. Windows is
+  unchanged.
 - **Fixed: a `HEAD` on a streamed route no longer says `Content-Length: 0`.**
   The length of a stream is not known, so it is left out, and a length the
   handler set itself is kept.

@@ -48,6 +48,8 @@ are shut down, running their teardown, first.
 import asyncio
 import contextlib
 import inspect
+import signal
+import sys
 from collections.abc import Iterator, Mapping
 from typing import Any
 
@@ -271,6 +273,36 @@ class Lifecycle:
                 await mcp.stop_feeds()
 
 
+def _interrupt(_signum: int, _frame: Any) -> None:
+    # Run by the server's main thread while it waits, which stops gracefully
+    # on this exception and does not re-raise it.
+    raise KeyboardInterrupt
+
+
+@contextlib.contextmanager
+def _stop_signals(main_thread: bool) -> Iterator[None]:
+    """SIGINT and SIGTERM stop a server on the main thread, and afterwards
+    mean whatever they meant before, so a script that serves and then goes
+    on still answers Ctrl-C its own way.
+
+    Python owns them, rather than the server, because a handler the server
+    installed natively would outlive it. Windows is the exception: Ctrl-Break,
+    console close and shutdown reach no Python handler, so the server keeps
+    its own there.
+    """
+    if not main_thread or sys.platform == "win32":
+        yield
+        return
+    previous = {sig: signal.signal(sig, _interrupt) for sig in (signal.SIGINT, signal.SIGTERM)}
+    try:
+        yield
+    finally:
+        for sig, handler in previous.items():
+            # None for a handler installed from outside Python, which cannot
+            # be put back from here; the default is the nearest thing.
+            signal.signal(sig, signal.SIG_DFL if handler is None else handler)
+
+
 class ServerHandle:
     """A server with an app's lifespans around it.
 
@@ -294,7 +326,8 @@ class ServerHandle:
         try:
             loop.run_until_complete(self._lifecycle.start_process())
             try:
-                self._core.serve(main_thread)
+                with _stop_signals(main_thread):
+                    self._core.serve(main_thread)
             finally:
                 loop.run_until_complete(self._lifecycle.stop_process())
         finally:

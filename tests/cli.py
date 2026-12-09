@@ -432,6 +432,74 @@ def a_test_client_leaves_signals_alone(directory: Path) -> None:
           f"{child.returncode} (expected {expected}), {output.strip()!r}")
 
 
+SIGNALS_AFTER_RUN = '''
+import os, signal, sys, threading, time
+from oxbrook import App, Request
+app = App(openapi_url=None, docs_url=None, mcp_url=None)
+@app.get("/")
+async def root(_: Request):
+    return 1
+def custom(signum, frame):
+    print("custom handler ran", flush=True)
+signal.signal(signal.SIGTERM, custom)
+before = (signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM))
+for sig in (signal.SIGINT, signal.SIGTERM):
+    threading.Timer(1.0, os.kill, (os.getpid(), sig)).start()
+    app.run(port=PORT, workers=1)
+    print(f"stopped by {sig.name}", flush=True)
+print("restored", before == (signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM)),
+      flush=True)
+os.kill(os.getpid(), signal.SIGTERM)
+time.sleep(0.2)
+try:
+    os.kill(os.getpid(), signal.SIGINT)
+    time.sleep(2)
+except KeyboardInterrupt:
+    print("ctrl-c is the script's again", flush=True)
+'''
+
+
+SECOND_SIGNAL = '''
+import os, signal, threading, time
+from oxbrook import App, Health
+app = App(openapi_url=None, docs_url=None, mcp_url=None, health=Health(drain_delay=30))
+threading.Timer(1.0, os.kill, (os.getpid(), signal.SIGTERM)).start()
+threading.Timer(2.0, os.kill, (os.getpid(), signal.SIGTERM)).start()
+started = time.monotonic()
+app.run(port=PORT, workers=1)
+print(f"stopped after {time.monotonic() - started:.0f}s", flush=True)
+'''
+
+
+def signals_come_back_after_run(directory: Path) -> None:
+    """A script that runs a server on its main thread and then goes on gets
+    its signals back (I-071): a second `run()` stops on a signal too, and
+    after it the script's own SIGTERM handler runs and Ctrl-C interrupts it.
+    The server used to keep them for the life of the process."""
+    if WINDOWS:
+        print("  signals_come_back_after_run: SKIP (Windows keeps the server's handlers)")
+        return
+    script = directory / "signals_after_run.py"
+    script.write_text(SIGNALS_AFTER_RUN.replace("PORT", str(free_port())))
+    result = subprocess.run([sys.executable, str(script)], cwd=directory,
+                            capture_output=True, text=True, timeout=60)
+    lines = [line for line in result.stdout.splitlines()
+             if not line.startswith(("Oxbrook", "INFO"))]
+    expected = ["stopped by SIGINT", "stopped by SIGTERM", "restored True",
+                "custom handler ran", "ctrl-c is the script's again"]
+    check(lines == expected,
+          f"signals after app.run(): {lines} (exit {result.returncode}, {result.stderr[-300:]!r})")
+
+    # The drain delay's promise: a second signal ends it early.
+    script = directory / "second_signal.py"
+    script.write_text(SECOND_SIGNAL.replace("PORT", str(free_port())))
+    result = subprocess.run([sys.executable, str(script)], cwd=directory,
+                            capture_output=True, text=True, timeout=60)
+    check("stopped after 2s" in result.stdout,
+          f"a second SIGTERM did not end a 30 s drain delay: {result.stdout!r} "
+          f"{result.stderr[-300:]!r}")
+
+
 def reload_follows_edits(directory: Path) -> None:
     port = free_port()
     # Started with SIGINT ignored, as a background job in a shell is: the
@@ -489,7 +557,7 @@ def main() -> None:
     for step in (both_commands_exist, routes_and_openapi, routes_show_limits_and_probes,
                  targets_fail_with_a_reason,
                  run_stops_gracefully, log_level_reaches_the_app,
-                 a_test_client_leaves_signals_alone,
+                 a_test_client_leaves_signals_alone, signals_come_back_after_run,
                  reload_follows_edits):
         try:
             step(directory)

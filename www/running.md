@@ -343,6 +343,11 @@ lifespan teardown, then exits with status 0. Streams and sockets are closed.
 [Work set aside for after a response](guide/after-response.md) counts as in
 flight, so the drain waits for it too.
 
+A script that calls `app.run()` and then goes on gets its signals back when
+the server stops: whatever handled `SIGINT` and `SIGTERM` before, Python's own
+`KeyboardInterrupt` or a handler of the script's, handles them again, and a
+second `app.run()` in the same process stops on them too.
+
 On Windows, which has no `SIGTERM`, the same drain runs on Ctrl-C, on
 Ctrl-Break — what `oxbrook run --reload` sends its server — and when the
 console window closes, though Windows allows only a few seconds for the last

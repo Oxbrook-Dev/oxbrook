@@ -317,11 +317,20 @@ impl Server {
         // loop first waited on it missed a Ctrl-C that came sooner: Python's
         // own handler took it, on a main thread detached until the server
         // stopped, so the server never did.
+        #[cfg(windows)]
         let signals = if handle_signals {
             let _context = runtime.enter();
             Some(Terminate::install().map_err(PyRuntimeError::new_err)?)
         } else {
             None
+        };
+        // Fed by the main thread, which runs Python's handlers while it waits.
+        #[cfg(unix)]
+        let (signals, stops) = if handle_signals {
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            (Some(Terminate(rx)), Some(tx))
+        } else {
+            (None, None)
         };
 
         // Every loop is started before any is waited for, so their worker
@@ -427,7 +436,11 @@ impl Server {
             http2: self.http2,
             admin,
         };
+        #[cfg(windows)]
         let result: Result<(), String> = py.detach(|| runtime.block_on(serve_loop(listen, state)));
+        #[cfg(unix)]
+        let (result, raised) =
+            serve_watching_signals(py, &runtime, serve_loop(listen, state), stops);
 
         // Draining. The listener has stopped, but connection tasks are still
         // on the runtime and handlers are still on the worker loops, so wait
@@ -472,8 +485,60 @@ impl Server {
         }
         drop(runtime);
 
-        result.map_err(PyRuntimeError::new_err)
+        result.map_err(PyRuntimeError::new_err)?;
+        // A handler's own exception that was not a request to stop, raised
+        // now that the server has stopped cleanly because of it.
+        #[cfg(unix)]
+        if let Some(raised) = raised {
+            if !raised.is_instance_of::<pyo3::exceptions::PyKeyboardInterrupt>(py) {
+                return Err(raised);
+            }
+        }
+        Ok(())
     }
+}
+
+/// How often the main thread runs Python's signal handlers while it serves.
+#[cfg(unix)]
+const SIGNAL_POLL: Duration = Duration::from_millis(50);
+
+/// Serve, running Python's pending signal handlers every `SIGNAL_POLL` when
+/// `stops` is given. A handler that raises asks the server to stop: Python's
+/// own SIGINT handler raises `KeyboardInterrupt`, and the SIGTERM handler
+/// `serve` installs does the same. The first exception is returned.
+///
+/// The future polled here runs on this thread, the main one, inside
+/// `block_on`, not on a tokio worker, so attaching briefly to run handlers
+/// keeps Invariant 1; and it attaches only to look, never while waiting.
+#[cfg(unix)]
+fn serve_watching_signals(
+    py: Python<'_>,
+    runtime: &tokio::runtime::Runtime,
+    serving: impl std::future::Future<Output = Result<(), String>> + Send,
+    stops: Option<tokio::sync::mpsc::UnboundedSender<()>>,
+) -> (Result<(), String>, Option<PyErr>) {
+    let Some(stops) = stops else {
+        return (py.detach(|| runtime.block_on(serving)), None);
+    };
+    let mut raised: Option<PyErr> = None;
+    let result = py.detach(|| {
+        runtime.block_on(async {
+            tokio::pin!(serving);
+            let mut ticks = tokio::time::interval(SIGNAL_POLL);
+            loop {
+                tokio::select! {
+                    result = &mut serving => return result,
+                    _ = ticks.tick() => {
+                        if let Err(err) = Python::attach(|py| py.check_signals()) {
+                            let _ = stops.send(());
+                            raised.get_or_insert(err);
+                        }
+                    }
+                }
+            }
+        })
+    });
+    (result, raised)
 }
 
 struct Listen {
@@ -751,8 +816,16 @@ async fn connection<S>(
 ///
 /// Streams rather than one-shot futures, so a signal that arrives while the
 /// accept loop is busy elsewhere is held until it looks, not lost.
+///
+/// On Unix the signals are Python's. The process's handlers for SIGINT and
+/// SIGTERM are installed by Python around `serve` and restored after it, and
+/// the main thread runs them while it waits: a handler tokio installed would
+/// stay for the life of the process (signal-hook installs once and never
+/// gives the signal back), leaving a script that went on after its server
+/// deaf to Ctrl-C (I-071). Windows keeps tokio's, since console close and
+/// system shutdown reach no Python handler.
 #[cfg(unix)]
-struct Terminate(tokio::signal::unix::Signal, tokio::signal::unix::Signal);
+struct Terminate(tokio::sync::mpsc::UnboundedReceiver<()>);
 
 #[cfg(windows)]
 struct Terminate(
@@ -770,17 +843,6 @@ async fn signalled(signals: &mut Option<Terminate>) {
 }
 
 impl Terminate {
-    #[cfg(unix)]
-    fn install() -> Result<Self, String> {
-        use tokio::signal::unix::{signal, SignalKind};
-        let describe =
-            |what: &str, e: std::io::Error| format!("installing the {what} handler: {e}");
-        Ok(Self(
-            signal(SignalKind::interrupt()).map_err(|e| describe("SIGINT", e))?,
-            signal(SignalKind::terminate()).map_err(|e| describe("SIGTERM", e))?,
-        ))
-    }
-
     #[cfg(windows)]
     fn install() -> Result<Self, String> {
         let describe =
@@ -795,9 +857,9 @@ impl Terminate {
 
     #[cfg(unix)]
     async fn recv(&mut self) {
-        tokio::select! {
-            _ = self.0.recv() => {}
-            _ = self.1.recv() => {}
+        if self.0.recv().await.is_none() {
+            // The poller is gone, which happens only once serving is over.
+            std::future::pending::<()>().await
         }
     }
 

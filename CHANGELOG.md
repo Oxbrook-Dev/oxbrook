@@ -12,7 +12,8 @@ release does not; changes that break existing code are listed under
   Oxbrook a route at a time with the old application answering the rest; at
   `"/"` it answers whatever no route matches. Its requests are routes of the
   app: `auth=`, `rate_limit=`, middleware, CORS, compression, metrics,
-  `max_body` and `request_timeout` apply. The scope's `root_path` is the
+  `max_body` and `request_timeout` apply, and the `Principal` that `auth=`
+  found is `scope["user"]`. The scope's `root_path` is the
   prefix, so the application builds its own URLs under it; bodies stream both
   ways with backpressure; its lifespan runs once per worker loop. HTTP only.
 - **Fixed: a `HEAD` on a streamed route no longer says `Content-Length: 0`.**

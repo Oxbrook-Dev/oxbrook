@@ -98,6 +98,8 @@ async def scope_echo(scope, receive, send):
     shown["query_string"] = scope["query_string"].decode("latin-1")
     shown["headers"] = [[n.decode("latin-1"), v.decode("latin-1")] for n, v in scope["headers"]]
     shown["state"] = "state" in scope
+    shown["user"] = getattr(scope.get("user"), "subject", None)
+    shown["has_user"] = "user" in scope
     await reply(send, body=json.dumps(shown).encode(),
                 headers=[(b"content-type", b"application/json")])
 
@@ -462,9 +464,14 @@ def routes_like_any_other() -> None:
         r = client.get("/admin/users", headers={"authorization": "Bearer good"})
         check(r.status_code == 200 and r.json()["path"] == "/admin/users",
               f"auth= refused a valid token: {r.status_code}")
+        check(r.json()["user"] == "staff",
+              f"the app was not told who auth= found: {r.json().get('user')}")
+
         check(r.headers.get("x-wrapped") == "yes" and "/admin/users" in seen,
               "app middleware did not run around a mounted app")
-        codes = [client.get("/limited/x").status_code for _ in range(3)]
+        answers = [client.get("/limited/x") for _ in range(3)]
+        codes = [r.status_code for r in answers]
+        check(answers[0].json()["has_user"] is False, "an app behind no auth= was given a user")
         check(codes == [200, 200, 429], f"rate_limit= on a mount: {codes}")
         paths = client.get("/openapi.json").json()["paths"]
         check(list(paths) == ["/admin-status"], f"mounted routes reached OpenAPI: {list(paths)}")
@@ -642,6 +649,15 @@ def starlette_app() -> None:
                 yield f"{i}\n"
         return StreamingResponse(lines(), media_type="text/plain")
 
+    async def whoami(request):
+        return JSONResponse({"subject": request.user.subject,
+                             "scopes": sorted(request.user.scopes)})
+
+    async def check_token(token: str):
+        return Principal(subject="ana", scopes={"read"}) if token == "good" else None
+
+    secure = Starlette(routes=[Route("/whoami", whoami)])
+
     legacy = Starlette(routes=[
         Route("/hello", hello, name="hello"),
         Route("/echo", echo, methods=["POST"]),
@@ -649,7 +665,11 @@ def starlette_app() -> None:
     ], lifespan=lifespan)
     app = App(openapi_url=None, docs_url=None)
     app.mount("/legacy", legacy)
+    app.mount("/secure", secure, auth=Bearer(verify=check_token))
     with TestClient(app, workers=2) as client:
+        r = client.get("/secure/whoami", headers={"authorization": "Bearer good"})
+        check(r.status_code == 200 and r.json() == {"subject": "ana", "scopes": ["read"]},
+              f"starlette's request.user is not who auth= found: {r.status_code} {r.text}")
         r = client.get("/legacy/hello?q=1")
         body = r.json()
         check(body["path"] == "/legacy/hello" and body["q"] == "1",

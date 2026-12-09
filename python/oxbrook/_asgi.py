@@ -33,6 +33,7 @@ from urllib.parse import unquote
 from ._bodies import BodyStream
 from ._errors import HTTPError
 from ._response import Response, StreamingResponse
+from .auth import principal
 
 log = logging.getLogger("oxbrook.asgi")
 
@@ -188,6 +189,12 @@ class AsgiMount:
             "server": None,
             "extensions": {},
         }
+        # Who the mount's `auth=` found, under the key Starlette's
+        # `request.user` and Django Channels read. Absent for nobody, as
+        # Starlette leaves it without its own authentication middleware.
+        found = principal(request)
+        if found is not None:
+            scope["user"] = found
         lifespan = self._loops.get(asyncio.get_running_loop())
         if lifespan is not None and lifespan.supported:
             # A shallow copy per request, as the specification asks: a request

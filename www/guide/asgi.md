@@ -57,6 +57,7 @@ application served under a path prefix:
 | `scheme` | `https` when the server has a certificate |
 | `client` | the client's address, through `trusted_proxies`, with port `0` |
 | `state` | a copy of what the application's lifespan set, on this worker loop |
+| `user` | the `Principal` the mount's `auth=` found; absent when nobody was |
 
 Frameworks find their own routes by removing `root_path` from `path`, and build
 URLs with it in front. Django's `reverse()` and Starlette's `url_for` both
@@ -100,7 +101,10 @@ to a route applies to them:
 app.mount("/admin", admin_application, auth=staff, rate_limit=RateLimit("10/second"))
 ```
 
-- `auth=` and `rate_limit=` on the mount, and the app's own defaults.
+- `auth=` and `rate_limit=` on the mount, and the app's own defaults. The
+  caller `auth=` found reaches the application as `scope["user"]`, which is
+  Starlette's `request.user`: its `subject`, `scopes` and `roles` are there to
+  check, and the application need not authenticate the request again.
 - The app's middleware and exception handlers.
 - CORS, compression, metrics, telemetry and the access log.
 

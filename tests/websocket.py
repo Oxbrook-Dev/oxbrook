@@ -372,6 +372,40 @@ async def sockets_hold_connection_slots() -> list[str]:
     return bad
 
 
+def handshake_headers() -> list[str]:
+    """Headers middleware adds to an accepting verdict go out with the 101; an
+    authorizer's reply used to be dropped whole once it said yes."""
+    from oxbrook.testing import TestClient
+
+    found: list[str] = []
+    gated = App(openapi_url=None, docs_url=None)
+
+    @gated.middleware
+    async def stamp(request, call_next):
+        reply = await call_next(request)
+        reply.headers["x-stamped"] = "yes"
+        return reply
+
+    async def anyone(_request):
+        return True
+
+    @gated.websocket("/in", authorize=anyone)
+    async def inside(_request, ws):
+        await ws.send("hello")
+
+    async def open_one(url: str) -> None:
+        async with websockets.connect(url) as ws:
+            if ws.response.headers.get("x-stamped") != "yes":
+                found.append(f"middleware's header missing from the 101: "
+                             f"{dict(ws.response.headers)}")
+            if await ws.recv() != "hello":
+                found.append("the gated socket did not reach its handler")
+
+    with TestClient(gated, workers=2) as client:
+        asyncio.run(open_one(client.ws_url + "/in"))
+    return found
+
+
 def main() -> None:
     failures = registration_checks()
     print(f"registration checks: {'PASS' if not failures else 'FAIL'}")
@@ -391,6 +425,7 @@ def main() -> None:
     ws = asyncio.run(run())
     ws += asyncio.run(message_size_cap())
     ws += asyncio.run(sockets_hold_connection_slots())
+    ws += handshake_headers()
     print(f"socket checks:       {'PASS' if not ws else 'FAIL'} "
           f"({WORKERS} loops, {CLIENTS} sockets)")
     failures += ws

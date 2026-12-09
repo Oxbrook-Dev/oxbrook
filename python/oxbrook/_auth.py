@@ -321,7 +321,11 @@ class Gate:
             await admit(request)
             reply = await call_next(request)
             if _accepted(reply):
-                reply.headers[HANDOFF] = _leave(request.locals.get(PRINCIPAL))
+                # Under the key the authorizer chose, if it chose one: a
+                # mounted ASGI app's gate leaves its running call there, and
+                # one connection has one key.
+                chosen = _handoff_of(reply)
+                reply.headers[HANDOFF] = _leave(request.locals.get(PRINCIPAL), chosen)
             return reply
 
         return authenticate
@@ -437,12 +441,20 @@ def _accepted(reply: Any) -> bool:
     return isinstance(reply.value, Response) and reply.value.status == 101
 
 
-def _leave(found: Principal | None) -> str:
+def _handoff_of(reply: Any) -> str | None:
+    """The key an accepted reply already carries, from its authorizer."""
+    key = reply.headers.get(HANDOFF)
+    if key is None and isinstance(reply.value, Response):
+        key = reply.value.headers.get(HANDOFF)
+    return key
+
+
+def _leave(found: Principal | None, key: str | None = None) -> str:
     now = time.monotonic()
-    for key, (expires, _) in list(_waiting.items()):
+    for old, (expires, _) in list(_waiting.items()):
         if expires < now:
-            _waiting.pop(key, None)
-    key = secrets.token_urlsafe(16)
+            _waiting.pop(old, None)
+    key = key or secrets.token_urlsafe(16)
     _waiting[key] = (now + _HANDOFF_TTL, found)
     return key
 

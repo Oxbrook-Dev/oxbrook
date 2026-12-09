@@ -302,6 +302,11 @@ pub struct RouteSpec {
     pub mount: Option<usize>,
     /// The handler is cancelled if its client leaves before it answers.
     pub cancellable: bool,
+    /// The socket route on the same path, for a mounted ASGI app's GET: a
+    /// request that asks to upgrade is handed to it instead. Mounted apps
+    /// serve HTTP and WebSockets on one path, which one route per method in
+    /// the tree cannot express.
+    pub socket: Option<usize>,
 }
 
 /// A parameter that was missing or would not coerce. Rendered as problem
@@ -383,6 +388,8 @@ impl Router {
     pub fn build(routes: &[RouteTuple], mounts: &[Vec<(String, bool)>]) -> Result<Self, String> {
         let mut by_method: HashMap<String, Matcher<usize>> = HashMap::new();
         let mut specs = Vec::with_capacity(routes.len());
+        let mut gets: HashMap<&str, usize> = HashMap::new();
+        let mut sockets: Vec<(&str, usize)> = Vec::new();
 
         for (index, (method, path, params, websocket, gated, body, cancellable)) in
             routes.iter().enumerate()
@@ -403,6 +410,7 @@ impl Router {
                 deferred,
                 cancellable: *cancellable,
                 mount: None,
+                socket: None,
             };
             for (name, kind, source, presence, repeated, choices, bounds, key) in params {
                 let kind = ParamKind::parse(kind)
@@ -434,11 +442,25 @@ impl Router {
             }
             specs.push(spec);
 
+            // Not in the tree: reached through the GET on the same path.
+            if method == "WEBSOCKET" {
+                sockets.push((path.as_str(), index));
+                continue;
+            }
             by_method
                 .entry(method.to_ascii_uppercase())
                 .or_default()
                 .insert(path.as_str(), index)
                 .map_err(|e| format!("cannot register {method} {path}: {e}"))?;
+            if method.eq_ignore_ascii_case("GET") {
+                gets.insert(path.as_str(), index);
+            }
+        }
+        for (path, socket) in sockets {
+            let get = gets
+                .get(path)
+                .ok_or_else(|| format!("socket route {path} has no GET route to share"))?;
+            specs[*get].socket = Some(socket);
         }
 
         for (mount, patterns) in mounts.iter().enumerate() {
@@ -454,6 +476,7 @@ impl Router {
                     deferred: false,
                     cancellable: false,
                     mount: Some(mount),
+                    socket: None,
                 });
                 by_method
                     .entry("GET".to_owned())

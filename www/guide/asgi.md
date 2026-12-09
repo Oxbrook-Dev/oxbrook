@@ -139,6 +139,33 @@ METHOD  PATH        HANDLER                                 NOTES
 *       /legacy/*   django.core.handlers.asgi.ASGIHandler   asgi app; public
 ```
 
+## WebSockets
+
+A WebSocket request under the prefix is passed to the application as a
+`websocket` scope, and the application decides before the handshake, as ASGI
+expects:
+
+- `websocket.accept` opens the socket, with the subprotocol and headers the
+  application chose, such as a cookie;
+- `websocket.close` refuses it with `403`;
+- a `websocket.http.response.start` and its body refuse it with that
+  response, a `401` with a message for instance;
+- an application that fails before deciding is answered `500`, and one that
+  returns without deciding `403`.
+
+Starlette's `WebSocketRoute`, FastAPI's `@app.websocket` and anything else
+written for ASGI work unchanged. `auth=` on the mount is checked before the
+application sees the request, and its `Principal` is `scope["user"]` here too.
+
+Once open, frames pass in both directions as they arrive. A `send` waits while
+the connection has no room, so a slow client slows the application. When the
+client closes, the next `receive` is `websocket.disconnect`, and the
+application has a second to return. One that returns without closing has the
+socket closed normally, and one that fails has it closed with `1011`.
+
+The peer's close code is not passed on: `websocket.disconnect` carries `1005`,
+the code for none.
+
 ## Lifespans
 
 The application's lifespan runs on every worker loop, once per loop, the way
@@ -156,7 +183,6 @@ the mount.
 
 ## Not supported
 
-- **WebSockets.** A WebSocket request is not passed to a mounted application.
 - **ASGI middleware around Oxbrook routes.** ASGI middleware expects to own the
   response, and an Oxbrook response is built and sent in Rust. The protections
   such middleware usually adds — CORS, compression, rate limits, metrics,

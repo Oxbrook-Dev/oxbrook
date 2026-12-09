@@ -15,7 +15,12 @@ release does not; changes that break existing code are listed under
   `max_body` and `request_timeout` apply, and the `Principal` that `auth=`
   found is `scope["user"]`. The scope's `root_path` is the
   prefix, so the application builds its own URLs under it; bodies stream both
-  ways with backpressure; its lifespan runs once per worker loop. HTTP only.
+  ways with backpressure; its lifespan runs once per worker loop. WebSockets
+  reach it too, and it accepts or refuses them before the handshake.
+- **Changed: headers middleware adds to an accepted WebSocket upgrade are
+  sent.** An authorizer's accepting reply used to lose them; they now go out
+  with the `101`. The socket's handler runs on the same worker loop as its
+  authorizer.
 - **Fixed: a `HEAD` on a streamed route no longer says `Content-Length: 0`.**
   The length of a stream is not known, so it is left out, and a length the
   handler set itself is kept.

@@ -495,7 +495,10 @@ class App:
         An application that does not support the lifespan protocol, such as
         Django's, is served without it. A failed startup stops the server.
 
-        Only HTTP: a WebSocket request is not passed to a mounted application.
+        A WebSocket request under the prefix goes to the application too, and
+        it decides before the handshake: it accepts, with its own subprotocol
+        and headers, closes, which refuses with `403`, or answers with an HTTP
+        response of its own.
         """
         check_mount_prefix(prefix)
         where = f"mount {prefix}"

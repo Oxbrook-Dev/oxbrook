@@ -14,7 +14,13 @@ rule that a failure after the status has gone out cuts the connection. The
 request body is a `BodyStream`, so `max_body` and the read timeout bound it
 as it arrives.
 
-Only HTTP. A WebSocket request is not offered to a mounted app.
+A WebSocket request under the prefix goes to the app too, through a socket
+route beside each GET that the server hands an upgrade to. The app decides
+before the handshake, as ASGI expects: the route's gate runs the app until it
+accepts, closes or answers with an HTTP response, and only an accept becomes
+the `101`, with the subprotocol and headers the app chose. The gate and the
+socket handler run on one loop, so the app's call carries on from one to the
+other, found under the handoff key the gate leaves.
 
 The lifespan protocol runs once per worker loop, as `worker_lifespan` does.
 Each loop's startup builds what that loop's requests use, and the state the
@@ -27,11 +33,13 @@ import asyncio
 import collections
 import inspect
 import logging
+import secrets
 from typing import Any
 from urllib.parse import unquote
 
+from ._auth import HANDOFF
 from ._bodies import BodyStream
-from ._errors import HTTPError
+from ._errors import PROBLEM, HTTPError, problem
 from ._response import Response, StreamingResponse
 from .auth import principal
 
@@ -55,6 +63,13 @@ _HOP = frozenset({
 })
 
 _DISCONNECT = {"type": "http.disconnect"}
+
+#: Seconds an accepted socket's app call waits for its handler, which is queued
+#: as the gate answers; only a socket the server could not queue gets this old.
+SOCKET_TTL = 30.0
+
+#: How long to wait before retrying a message the socket had no room for.
+_FULL_RETRY = 0.005
 
 #: Seconds an app whose client left mid-body has to end on its own, once its
 #: next `send` has raised, before it is cancelled. An app written for ASGI
@@ -109,6 +124,8 @@ class AsgiMount:
         #: The lifespan running on each worker loop, keyed by the loop. Written
         #: by each loop's own thread for its own key.
         self._loops: dict[asyncio.AbstractEventLoop, _Lifespan] = {}
+        #: Accepted sockets waiting for their handler, by handoff key.
+        self._sockets: dict[str, _Socket] = {}
 
     def patterns(self) -> list[str]:
         """The paths routed to the app: the prefix and everything under it."""
@@ -119,16 +136,38 @@ class AsgiMount:
     def routes(self) -> list[Any]:
         """One route per method and pattern, marked as this mount's. Their
         `auth`, rate limit and middleware are the caller's to set."""
+        from ._middleware import make_gate
         from ._routing import build_route
 
         whole, under = self.handlers()
+        socket_whole, socket_under = self.socket_handlers()
         routes = []
         for method in METHODS:
             for pattern in self.patterns():
                 route = build_route(under if "{" in pattern else whole, method, pattern)
                 route.asgi = self
                 routes.append(route)
+        # Sockets after HTTP: the server links each to the GET on its path.
+        for pattern in self.patterns():
+            route = build_route(socket_under if "{" in pattern else socket_whole,
+                                "WEBSOCKET", pattern, websocket=True)
+            route.asgi = self
+            route.authorizer = make_gate(self.connect)
+            routes.append(route)
         return routes
+
+    def socket_handlers(self) -> tuple[Any, Any]:
+        """`handlers`, for the socket routes."""
+        mount = self
+
+        async def asgi_socket(request, ws):
+            return await mount.serve_socket(request, ws)
+
+        async def asgi_socket_path(request, ws, _asgi_path: str):
+            return await mount.serve_socket(request, ws)
+
+        asgi_socket.__qualname__ = asgi_socket_path.__qualname__ = f"mount {self.prefix}"
+        return asgi_socket, asgi_socket_path
 
     def handlers(self) -> tuple[Any, Any]:
         """(for a pattern without the catch-all, for one with it). Two because
@@ -161,23 +200,39 @@ class AsgiMount:
         if lifespan is not None:
             await lifespan.stop()
 
+    # ---- sockets --------------------------------------------------------------
+
+    async def connect(self, request: Any) -> Any:
+        """The socket route's gate: run the app until it accepts or refuses."""
+        return await _connect(self, request)
+
+    async def serve_socket(self, request: Any, ws: Any) -> None:
+        """The socket route's handler: bridge the accepted socket and the app."""
+        await _serve_socket(self, request, ws)
+
+    def _abandon(self, key: str) -> None:
+        sock = self._sockets.pop(key, None)
+        if sock is not None:
+            sock.closed = True
+            sock.task.cancel()
+
     # ---- requests -------------------------------------------------------------
 
-    def scope(self, request: Any) -> dict:
-        """The HTTP scope for one request.
+    def scope(self, request: Any, socket: bool = False) -> dict:
+        """The HTTP or WebSocket scope for one request.
 
         `path` is the whole path and `root_path` the prefix, the convention
         Starlette, Django and uvicorn share: an app finds its own route by
         removing `root_path` from `path`, and builds its URLs with it in front.
         """
         raw = request.path
-        app = request.app
+        secure = getattr(request.app, "_serving_tls", False)
         scope = {
-            "type": "http",
+            "type": "websocket" if socket else "http",
             "asgi": ASGI,
             "http_version": request._http_version,
             "method": request.method,
-            "scheme": "https" if getattr(app, "_serving_tls", False) else "http",
+            "scheme": ("wss" if secure else "ws") if socket else ("https" if secure else "http"),
             "path": unquote(raw),
             "raw_path": raw.encode("latin-1"),
             "query_string": (request.query or "").encode("latin-1"),
@@ -189,6 +244,12 @@ class AsgiMount:
             "server": None,
             "extensions": {},
         }
+        if socket:
+            del scope["method"]
+            offered = request.header("sec-websocket-protocol") or ""
+            scope["subprotocols"] = [p.strip() for p in offered.split(",") if p.strip()]
+            # Refusing with an HTTP response of the app's own is supported.
+            scope["extensions"] = {"websocket.http.response": {}}
         # Who the mount's `auth=` found, under the key Starlette's
         # `request.user` and Django Channels read. Absent for nobody, as
         # Starlette leaves it without its own authentication middleware.
@@ -526,3 +587,175 @@ class _Lifespan:
                 self.mount.prefix,
                 exc_info=task.exception(),
             )
+
+
+# ---- WebSockets ------------------------------------------------------------------
+
+
+class _Socket:
+    """One WebSocket's `receive` and `send`, from the handshake to the close.
+
+    Made by the gate, which runs the app until it decides, and handed to the
+    socket handler on the same loop, which bridges frames both ways.
+    """
+
+    def __init__(self) -> None:
+        self.task: asyncio.Task | None = None
+        self.inbox: asyncio.Queue = asyncio.Queue()
+        #: The app's decision: an accept, a close, or a whole denial response.
+        self.decided: asyncio.Future = asyncio.get_running_loop().create_future()
+        self._denial: list | None = None
+        self.accepted = False
+        self.closed = False
+        self.ws: Any = None
+        self.attached = asyncio.Event()
+        self.expiry: asyncio.TimerHandle | None = None
+
+    async def receive(self) -> dict:
+        return await self.inbox.get()
+
+    async def send(self, message: dict) -> None:
+        kind = message["type"]
+        if not self.decided.done():
+            if kind in ("websocket.accept", "websocket.close"):
+                self.accepted = kind == "websocket.accept"
+                self.decided.set_result(message)
+                return
+            if kind == "websocket.http.response.start":
+                self._denial = [message["status"], message.get("headers") or (), []]
+                return
+            if kind == "websocket.http.response.body" and self._denial is not None:
+                self._denial[2].append(bytes(message.get("body", b"")))
+                if not message.get("more_body", False):
+                    self.decided.set_result(message)
+                return
+            raise RuntimeError(f"{kind!r} was sent before the socket was accepted")
+        if not self.accepted:
+            raise RuntimeError(f"{kind!r} was sent on a socket that was not accepted")
+        if kind not in ("websocket.send", "websocket.close"):
+            raise RuntimeError(f"unexpected ASGI message {kind!r} on an open socket")
+        await self.attached.wait()
+        if self.closed or self.ws.closed:
+            raise ClientDisconnected("the socket is closed")
+        if kind == "websocket.close":
+            self.closed = True
+            await self.ws.close(message.get("code", 1000), message.get("reason") or "")
+            return
+        data, text = message.get("bytes"), message.get("text")
+        core = self.ws._core
+        while True:
+            sent = core.send_bytes(bytes(data)) if data is not None else core.send_text(text)
+            if sent:
+                return
+            if self.ws.closed:
+                raise ClientDisconnected("the socket is closed")
+            # Full: wait for room rather than drop, which is the backpressure.
+            await asyncio.sleep(_FULL_RETRY)
+
+    def denial(self) -> tuple[int, Any, bytes]:
+        status, headers, body = self._denial
+        return status, headers, b"".join(body)
+
+
+def _collected(task: asyncio.Task) -> None:
+    """Log a socket app's failure that nothing awaited."""
+    if not task.cancelled() and task.exception() is not None \
+            and not isinstance(task.exception(), ClientDisconnected):
+        log.error("mounted ASGI application raised on a websocket", exc_info=task.exception())
+
+
+async def _connect(mount: AsgiMount, request: Any) -> Any:
+    loop = asyncio.get_running_loop()
+    sock = _Socket()
+    sock.inbox.put_nowait({"type": "websocket.connect"})
+    task = loop.create_task(mount.app(mount.scope(request, socket=True),
+                                      sock.receive, sock.send))
+    sock.task = task
+    try:
+        await asyncio.wait({sock.decided, task}, return_when=asyncio.FIRST_COMPLETED)
+    except BaseException:
+        task.cancel()
+        raise
+    if not sock.decided.done():
+        # Ended without deciding: a failure is the app's 500, and returning
+        # is a refusal, as ASGI defines it.
+        if not task.cancelled() and task.exception() is not None:
+            raise task.exception()
+        return Response(problem(403), status=403, content_type=PROBLEM)
+    if not sock.accepted:
+        sock.closed = True
+        sock.inbox.put_nowait({"type": "websocket.disconnect", "code": 1006})
+        task.add_done_callback(_collected)
+        if sock._denial is not None:
+            status, raw, body = sock.denial()
+            content_type, headers = mount._headers(raw, "GET", False)
+            return Response(body, status, content_type, headers)
+        return Response(problem(403), status=403, content_type=PROBLEM)
+
+    accept = sock.decided.result()
+    headers: dict[str, Any] = {}
+    for name, value in accept.get("headers") or ():
+        name = _text(bytes(name)).lower()
+        if name in _HOP or name.startswith("sec-websocket-"):
+            continue
+        value = _text(bytes(value))
+        existing = headers.get(name)
+        if existing is None:
+            headers[name] = value
+        elif isinstance(existing, list):
+            existing.append(value)
+        else:
+            headers[name] = [existing, value]
+    if accept.get("subprotocol"):
+        headers["sec-websocket-protocol"] = accept["subprotocol"]
+    key = secrets.token_urlsafe(16)
+    mount._sockets[key] = sock
+    sock.expiry = loop.call_later(SOCKET_TTL, mount._abandon, key)
+    headers[HANDOFF] = key
+    return Response(b"", status=101, content_type="text/plain", headers=headers)
+
+
+async def _serve_socket(mount: AsgiMount, request: Any, ws: Any) -> None:
+    key = request._handoff
+    sock = mount._sockets.pop(key, None) if key else None
+    if sock is None:
+        # Only a socket that waited longer than SOCKET_TTL gets here.
+        await ws.close(1011, "the application is gone")
+        return
+    sock.expiry.cancel()
+    sock.ws = ws
+    sock.attached.set()
+    task = sock.task
+
+    async def read() -> None:
+        while True:
+            message = await ws.receive()
+            if message is None:
+                break
+            if isinstance(message, bytes):
+                sock.inbox.put_nowait({"type": "websocket.receive", "bytes": message})
+            else:
+                sock.inbox.put_nowait({"type": "websocket.receive", "text": message})
+        sock.closed = True
+        # The peer's close code is not known here; 1005 is the code for none.
+        sock.inbox.put_nowait({"type": "websocket.disconnect", "code": 1005})
+
+    reader = asyncio.get_running_loop().create_task(read())
+    try:
+        await asyncio.wait({task, reader}, return_when=asyncio.FIRST_COMPLETED)
+        if not task.done():
+            # The client closed: the app has been told, and has a moment.
+            await asyncio.wait({task}, timeout=CLOSE_GRACE)
+            if not task.done():
+                task.cancel()
+                await asyncio.wait({task})
+    finally:
+        reader.cancel()
+        if not task.done():
+            task.cancel()
+    failed = not task.cancelled() and task.exception() is not None
+    if failed and not isinstance(task.exception(), ClientDisconnected):
+        log.error("mounted ASGI application raised on a websocket", exc_info=task.exception())
+    if not ws.closed:
+        # The app returned, or failed, without closing.
+        await ws.close(1011 if failed else 1000)

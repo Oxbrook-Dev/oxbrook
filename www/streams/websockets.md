@@ -126,7 +126,8 @@ Return `None` or `True` to accept. Raise `HTTPError` to refuse with a
 `Response` or a `Reply` to refuse with exactly that. Return anything else falsy
 and the client gets `403`. The
 authorizer may be sync or async, and [middleware wraps
-it](../guide/middleware.md#websocket-routes).
+it](../guide/middleware.md#websocket-routes). Headers middleware adds to an
+accepting verdict, such as a cookie, are sent with the handshake response.
 
 ## Disconnects cancel the handler
 

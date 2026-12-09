@@ -579,6 +579,19 @@ fn http_version(version: Version) -> &'static str {
     }
 }
 
+/// An HTTP/1.1 request asking to become a WebSocket.
+fn asks_upgrade(req: &hyper::Request<Incoming>) -> bool {
+    let headers = req.headers();
+    headers
+        .get(UPGRADE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.eq_ignore_ascii_case("websocket"))
+        && headers
+            .get(CONNECTION)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.to_ascii_lowercase().contains("upgrade"))
+}
+
 fn websocket_connect(req: &hyper::Request<Incoming>) -> bool {
     req.method() == Method::CONNECT
         && req
@@ -1142,27 +1155,38 @@ fn enqueue(state: &State, pending: Pending) -> Option<usize> {
     // stale by the time the push happens, so a full worker still spills over.
     for offset in 0..count {
         let idx = (start + offset) % count;
-        // Cheap: None for every ordinary request, one Arc clone for an upgrade
-        // or a streaming body.
-        let socket = pending.websocket.clone();
-        let body = pending.body_stream.clone();
-        match state.workers[idx].queue.try_push(pending) {
-            Ok(()) => {
-                // The socket's task, or the body pump, wakes the handler
-                // through this queue, so it has to know which worker took the
-                // request before the handler can register a waiter.
-                if let Some(shared) = socket {
-                    shared.bind_queue(state.workers[idx].queue.clone());
-                }
-                if let Some(shared) = body {
-                    shared.bind_queue(state.workers[idx].queue.clone());
-                }
-                return Some(idx);
-            }
+        match push(state, idx, pending) {
+            Ok(()) => return Some(idx),
             Err(returned) => pending = returned,
         }
     }
     None
+}
+
+/// Queue on one worker, or not at all.
+fn enqueue_on(state: &State, pending: Pending, worker: usize) -> Option<usize> {
+    push(state, worker, pending).ok().map(|()| worker)
+}
+
+// The request comes back on failure, moved rather than copied, so the next
+// worker can take it: the size of the error is the point.
+#[allow(clippy::result_large_err)]
+fn push(state: &State, idx: usize, pending: Pending) -> Result<(), Pending> {
+    // Cheap: None for every ordinary request, one Arc clone for an upgrade
+    // or a streaming body.
+    let socket = pending.websocket.clone();
+    let body = pending.body_stream.clone();
+    state.workers[idx].queue.try_push(pending)?;
+    // The socket's task, or the body pump, wakes the handler through this
+    // queue, so it has to know which worker took the request before the
+    // handler can register a waiter.
+    if let Some(shared) = socket {
+        shared.bind_queue(state.workers[idx].queue.clone());
+    }
+    if let Some(shared) = body {
+        shared.bind_queue(state.workers[idx].queue.clone());
+    }
+    Ok(())
 }
 
 /// The reply header a socket's gate names its hand-off key in. Mirrored in
@@ -1202,15 +1226,7 @@ async fn upgrade_websocket(
     // RFC 8441 on HTTP/2: no Upgrade or key, and 200 rather than 101.
     let connect = websocket_connect(&req);
     let headers = req.headers();
-    let upgrading = connect
-        || headers
-            .get(UPGRADE)
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|v| v.eq_ignore_ascii_case("websocket"))
-            && headers
-                .get(CONNECTION)
-                .and_then(|v| v.to_str().ok())
-                .is_some_and(|v| v.to_ascii_lowercase().contains("upgrade"));
+    let upgrading = connect || asks_upgrade(&req);
 
     let version_ok = headers
         .get(SEC_WEBSOCKET_VERSION)
@@ -1257,6 +1273,10 @@ async fn upgrade_websocket(
     // Ask the application before switching protocols. Once the 101 is sent it
     // is too late to refuse, which is why this cannot be left to the handler.
     let mut handoff = None;
+    // The gate's worker, which the socket is queued on too, and the headers
+    // its verdict adds to the handshake response.
+    let mut pinned = None;
+    let mut granted: Vec<(String, String)> = Vec::new();
     if state.router.spec(matched.route).gated {
         let (verdict_tx, verdict_rx) = oneshot::channel::<Reply>();
         // An authorizer is cancelled like a handler: when the handshake times
@@ -1314,6 +1334,15 @@ async fn upgrade_websocket(
                     .iter()
                     .find(|(name, _)| name.eq_ignore_ascii_case(HANDOFF))
                     .map(|(_, value)| value.clone());
+                // Whatever else the verdict carries goes out on the handshake:
+                // a mounted ASGI app's chosen subprotocol and its cookies, or a
+                // header middleware added around the authorizer.
+                granted = reply
+                    .headers
+                    .into_iter()
+                    .filter(|(name, _)| !name.eq_ignore_ascii_case(HANDOFF))
+                    .collect();
+                pinned = Some(worker);
             }
             Ok(mut reply) => {
                 let refusal = limited(&mut reply).then_some(Refusal::Limited);
@@ -1351,29 +1380,32 @@ async fn upgrade_websocket(
     let (reply_tx, reply_rx) = oneshot::channel();
     drop(reply_rx);
 
-    let queued = enqueue(
-        &state,
-        Pending {
-            route: matched.route,
-            params: matched.params,
-            method,
-            path: req.uri().path().to_owned(),
-            query: req.uri().query().map(str::to_owned),
-            body: Vec::new(),
-            headers: seen,
-            reply: reply_tx,
-            websocket: Some(shared.clone()),
-            gate: false,
-            body_stream: None,
-            deferred: false,
-            handoff,
-            connection: None,
-            cancel: None,
-            queued_at: None,
-            client: Some(client),
-            version: http_version(req.version()),
-        },
-    );
+    let socket = Pending {
+        route: matched.route,
+        params: matched.params,
+        method,
+        path: req.uri().path().to_owned(),
+        query: req.uri().query().map(str::to_owned),
+        body: Vec::new(),
+        headers: seen,
+        reply: reply_tx,
+        websocket: Some(shared.clone()),
+        gate: false,
+        body_stream: None,
+        deferred: false,
+        handoff,
+        connection: None,
+        cancel: None,
+        queued_at: None,
+        client: Some(client),
+        version: http_version(req.version()),
+    };
+    // On the gate's own loop: what the gate started for this socket is bound
+    // to that loop, as a mounted ASGI app's running call is.
+    let queued = match pinned {
+        Some(worker) => enqueue_on(&state, socket, worker),
+        None => enqueue(&state, socket),
+    };
     if queued.is_none() {
         return overloaded();
     }
@@ -1398,19 +1430,26 @@ async fn upgrade_websocket(
         }
     });
 
-    if connect {
-        return Response::builder()
-            .status(StatusCode::OK)
-            .body(full(Bytes::new()))
-            .unwrap();
+    let mut builder = if connect {
+        Response::builder().status(StatusCode::OK)
+    } else {
+        Response::builder()
+            .status(StatusCode::SWITCHING_PROTOCOLS)
+            .header(UPGRADE, "websocket")
+            .header(CONNECTION, "Upgrade")
+            .header(SEC_WEBSOCKET_ACCEPT, accept)
+    };
+    for (name, value) in &granted {
+        builder = builder.header(name.as_str(), value.as_str());
     }
-    Response::builder()
-        .status(StatusCode::SWITCHING_PROTOCOLS)
-        .header(UPGRADE, "websocket")
-        .header(CONNECTION, "Upgrade")
-        .header(SEC_WEBSOCKET_ACCEPT, accept)
-        .body(full(Bytes::new()))
-        .unwrap()
+    // A header the responder already checked; a failure here would be a bug,
+    // and the handler is running, so it is told the socket never opened.
+    builder.body(full(Bytes::new())).unwrap_or_else(|_| {
+        plain(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "bad websocket handshake header",
+        )
+    })
 }
 
 /// CORS around routing. Without a CORS policy this is a single branch.
@@ -1722,6 +1761,14 @@ async fn handle(
         return Ok(refuse(req, answer).await);
     }
 
+    // A mounted ASGI app answers HTTP and WebSockets on one path: its GET
+    // hands a request that asks to upgrade to the socket route beside it.
+    let mut matched = matched;
+    if let Some(socket) = state.router.spec(matched.route).socket {
+        if connect || asks_upgrade(&req) {
+            matched.route = socket;
+        }
+    }
     if state.router.spec(matched.route).websocket {
         return Ok(upgrade_websocket(req, matched, state, client).await);
     }

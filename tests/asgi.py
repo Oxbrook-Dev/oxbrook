@@ -492,6 +492,132 @@ def routes_like_any_other() -> None:
         check(client.get("/old").json()["path"] == "/old", "the rest did not reach the mount")
 
 
+def websockets_reach_the_app() -> None:
+    """The app decides before the handshake: accept, with its subprotocol and
+    headers; close, which refuses; or an HTTP response of its own."""
+    import websockets
+    from websockets.exceptions import ConnectionClosed, InvalidStatus
+
+    told: dict = {}
+    gone = threading.Event()
+
+    async def sockets(scope, receive, send):
+        if scope["type"] == "http":
+            await reply(send, body=b"plain http")
+            return
+        if scope["type"] != "websocket":
+            raise ValueError("no lifespan")
+        assert (await receive())["type"] == "websocket.connect"
+        path = scope["path"][len(scope["root_path"]):]
+        if path == "/echo":
+            told.update(scheme=scope["scheme"], root=scope["root_path"],
+                        offered=scope["subprotocols"], user=getattr(scope.get("user"),
+                                                                    "subject", None),
+                        extensions=scope["extensions"])
+            chosen = "v2" if "v2" in scope["subprotocols"] else None
+            await send({"type": "websocket.accept", "subprotocol": chosen,
+                        "headers": [(b"set-cookie", b"seen=1")]})
+            while True:
+                message = await receive()
+                if message["type"] == "websocket.disconnect":
+                    gone.set()
+                    return
+                if message.get("text") == "bye":
+                    await send({"type": "websocket.close", "code": 4001, "reason": "asked"})
+                    return
+                if message.get("text") is not None:
+                    await send({"type": "websocket.send", "text": message["text"].upper()})
+                else:
+                    await send({"type": "websocket.send", "bytes": message["bytes"][::-1]})
+        elif path == "/refuse":
+            await send({"type": "websocket.close", "code": 1008})
+        elif path == "/deny":
+            await send({"type": "websocket.http.response.start", "status": 401,
+                        "headers": [(b"content-type", b"text/plain")]})
+            await send({"type": "websocket.http.response.body", "body": b"log in first"})
+        elif path == "/crash":
+            raise RuntimeError("before accepting")
+        elif path == "/silent":
+            return
+        elif path == "/brief":
+            await send({"type": "websocket.accept"})
+            await send({"type": "websocket.send", "text": "hello"})
+
+    async def check_token(token: str):
+        return Principal(subject="ana") if token == "good" else None
+
+    app = App(openapi_url=None, docs_url=None)
+    app.mount("/ws", sockets)
+    app.mount("/private", sockets, auth=Bearer(verify=check_token))
+
+    async def scenario(base: str) -> None:
+        async with websockets.connect(base + "/ws/echo", subprotocols=["v1", "v2"]) as ws:
+            check(ws.subprotocol == "v2", f"the app's subprotocol: {ws.subprotocol}")
+            check(ws.response.headers.get("set-cookie") == "seen=1",
+                  f"the accept's headers: {dict(ws.response.headers)}")
+            await ws.send("hi")
+            check(await ws.recv() == "HI", "a text frame round trip")
+            await ws.send(b"abc")
+            check(await ws.recv() == b"cba", "a binary frame round trip")
+            await ws.send("bye")
+            try:
+                await ws.recv()
+                failures.append("the app's close did not close the socket")
+            except ConnectionClosed as exc:
+                check(exc.rcvd is not None and exc.rcvd.code == 4001,
+                      f"the app's close code: {exc.rcvd}")
+        check(told.get("scheme") == "ws" and told.get("root") == "/ws"
+              and told.get("offered") == ["v1", "v2"] and told.get("user") is None
+              and "websocket.http.response" in told.get("extensions", {}),
+              f"the socket scope: {told}")
+
+        async with websockets.connect(base + "/ws/echo"):
+            pass
+        check(gone.wait(5), "the app was not told the client closed")
+
+        for path, status in (("/ws/refuse", 403), ("/ws/deny", 401), ("/ws/crash", 500),
+                             ("/ws/silent", 403), ("/private/echo", 401)):
+            try:
+                async with websockets.connect(base + path):
+                    failures.append(f"{path} opened a socket the app did not accept")
+            except InvalidStatus as exc:
+                check(exc.response.status_code == status,
+                      f"{path}: refused {exc.response.status_code}, not {status}")
+                if path == "/ws/deny":
+                    check(exc.response.body == b"log in first",
+                          f"the app's own refusal body: {exc.response.body!r}")
+
+        async with websockets.connect(base + "/ws/brief") as ws:
+            check(await ws.recv() == "hello", "a message before the app returned")
+            try:
+                await ws.recv()
+            except ConnectionClosed as exc:
+                check(exc.rcvd is not None and exc.rcvd.code == 1000,
+                      f"an app that returned without closing: {exc.rcvd}")
+
+        told.clear()
+        async with websockets.connect(base + "/private/echo",
+                                      additional_headers={"authorization": "Bearer good"}) as ws:
+            await ws.send("x")
+            check(await ws.recv() == "X", "a socket behind auth= did not work")
+        check(told.get("user") == "ana", f"the socket scope lacks who auth= found: {told}")
+
+        # Many at once, on several loops: each socket's app call must carry
+        # on from its gate to its handler.
+        async def one(i: int) -> str:
+            async with websockets.connect(base + "/ws/echo") as ws:
+                await ws.send(f"n{i}")
+                return await ws.recv()
+        got = await asyncio.gather(*(one(i) for i in range(24)))
+        check(got == [f"N{i}" for i in range(24)], f"concurrent sockets: {got}")
+
+    with TestClient(app, workers=3) as client:
+        asyncio.run(scenario(client.ws_url))
+        r = client.get("/ws/echo")
+        check(r.status_code == 200 and r.text == "plain http",
+              f"a plain GET beside a socket: {r.status_code} {r.text!r}")
+
+
 def routers_mount_apps() -> None:
     """A mount on a router is under its prefix and its declarations, and those
     of the routers that include it."""
@@ -623,9 +749,14 @@ def starlette_app() -> None:
     from starlette.applications import Starlette
     from starlette.background import BackgroundTask
     from starlette.responses import JSONResponse, PlainTextResponse, StreamingResponse
-    from starlette.routing import Route
+    from starlette.routing import Route, WebSocketRoute
 
     done = threading.Event()
+
+    async def shout(ws):
+        await ws.accept()
+        async for text in ws.iter_text():
+            await ws.send_text(text.upper())
 
     @contextlib.asynccontextmanager
     async def lifespan(_app):
@@ -662,6 +793,7 @@ def starlette_app() -> None:
         Route("/hello", hello, name="hello"),
         Route("/echo", echo, methods=["POST"]),
         Route("/stream", stream),
+        WebSocketRoute("/shout", shout),
     ], lifespan=lifespan)
     app = App(openapi_url=None, docs_url=None)
     app.mount("/legacy", legacy)
@@ -683,6 +815,17 @@ def starlette_app() -> None:
         r = client.get("/legacy/stream")
         check(r.text == "0\n1\n2\n", f"starlette's StreamingResponse: {r.text!r}")
         check(client.get("/legacy/missing").status_code == 404, "starlette's own 404")
+
+        import websockets
+
+        async def talk() -> list:
+            async with websockets.connect(client.ws_url + "/legacy/shout") as ws:
+                answers = []
+                for word in ("a", "b"):
+                    await ws.send(word)
+                    answers.append(await ws.recv())
+                return answers
+        check(asyncio.run(talk()) == ["A", "B"], "starlette's WebSocketRoute under the prefix")
         r = client.head("/legacy/hello")
         check(r.status_code == 200 and int(r.headers.get("content-length", 0)) > 0
               and not r.content, f"starlette HEAD: {dict(r.headers)}")
@@ -795,6 +938,7 @@ def main() -> None:
         failures_in_the_app,
         the_lifespan,
         routes_like_any_other,
+        websockets_reach_the_app,
         routers_mount_apps,
         refusals,
         starlette_app,

@@ -106,6 +106,7 @@ nav:
       - guide/bodies.md
       - guide/forms.md
       - guide/static.md
+      - guide/asgi.md
       - guide/responses.md
       - guide/requests.md
       - guide/middleware.md

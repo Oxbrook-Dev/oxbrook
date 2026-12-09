@@ -47,6 +47,8 @@ pub struct Request {
     /// How long it waited in the queue for its worker loop, when the queue
     /// stamped arrivals (metrics or telemetry on). None otherwise.
     pub waited: Option<std::time::Duration>,
+    /// The protocol the request came over: "1.0", "1.1" or "2".
+    pub version: &'static str,
 }
 
 impl Request {
@@ -132,6 +134,7 @@ impl Request {
             after: PyOnceLock::new(),
             kept: None,
             waited: None,
+            version: "1.1",
         })
     }
 
@@ -361,6 +364,27 @@ impl Request {
             dict.set_item(name.as_str(), joined)?;
         }
         Ok(dict)
+    }
+
+    /// Every header as (name, value) bytes, in the order received and one
+    /// pair per occurrence, as an ASGI scope carries them. `headers` joins
+    /// repeats and skips values that are not text, which a mounted app must
+    /// see as sent.
+    fn _header_list<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
+        let list = PyList::empty(py);
+        for (name, value) in &self.headers {
+            list.append((
+                PyBytes::new(py, name.as_str().as_bytes()),
+                PyBytes::new(py, value.as_bytes()),
+            ))?;
+        }
+        Ok(list)
+    }
+
+    /// The protocol the request came over: "1.0", "1.1" or "2".
+    #[getter]
+    fn _http_version(&self) -> &'static str {
+        self.version
     }
 
     /// Cookies parsed from the `Cookie` header.

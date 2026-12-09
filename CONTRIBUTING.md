@@ -50,7 +50,7 @@ C. The CI leg is what actually runs them.
 ## Tests
 
 ```bash
-make verify        # forty-five suites, free-threaded
+make verify        # forty-six suites, free-threaded
 make verify-gil    # the same suites on the GIL build
 ```
 

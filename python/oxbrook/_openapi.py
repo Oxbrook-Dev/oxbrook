@@ -296,7 +296,9 @@ def build(
     schemes: dict[str, Any] = {}
     # OpenAPI 3.1 has no vocabulary for WebSocket endpoints, so they are left
     # out rather than described as ordinary GETs.
-    routes = [route for route in routes if not route.websocket]
+    # A mounted ASGI app's routes are left out too: its operations are its
+    # own, and a catch-all per method says nothing about them.
+    routes = [route for route in routes if not route.websocket and route.asgi is None]
     ids = _operation_ids(routes)
 
     for route in routes:

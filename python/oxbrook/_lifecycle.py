@@ -213,7 +213,9 @@ class Lifecycle:
         base = self.app.state
         hook = self.app.worker_lifespan
         if hook is None:
-            return self._serving(WorkerContext(self.app, base, lifecycle=self))
+            context = WorkerContext(self.app, base, lifecycle=self)
+            await self._start_mounts(context)
+            return self._serving(context)
         manager = _manager(hook, self.app, "worker_lifespan")
         values = _as_mapping(await manager.__aenter__(), "worker_lifespan")
         refused = _shadowed(values, "worker_lifespan")
@@ -227,9 +229,25 @@ class Lifecycle:
                 f"worker_lifespan yielded {', '.join(map(repr, clash))}, which lifespan "
                 f"already yielded; each key must come from one of them"
             )
-        return self._serving(
-            WorkerContext(self.app, State({**base, **values}), manager, lifecycle=self)
-        )
+        context = WorkerContext(self.app, State({**base, **values}), manager, lifecycle=self)
+        await self._start_mounts(context)
+        return self._serving(context)
+
+    async def _start_mounts(self, context: WorkerContext) -> None:
+        """Each mounted ASGI app's startup, on this loop, after the worker
+        lifespan, so their shutdowns run before it. A failure undoes what
+        started, then stops the server like a failed `worker_lifespan`."""
+        started = []
+        try:
+            for mount in self.app.asgi_mounts:
+                await mount.start()
+                started.append(mount)
+        except BaseException:
+            for mount in reversed(started):
+                await mount.stop()
+            if context.manager is not None:
+                await context.manager.__aexit__(None, None, None)
+            raise
 
     def _serving(self, context: WorkerContext) -> WorkerContext:
         self.loops.append((asyncio.get_running_loop(), context))
@@ -238,6 +256,8 @@ class Lifecycle:
     async def stop_worker(self, context: WorkerContext) -> None:
         """Called by each worker thread after its loop has stopped serving."""
         try:
+            for mount in reversed(self.app.asgi_mounts):
+                await mount.stop()
             if context.manager is not None:
                 await context.manager.__aexit__(None, None, None)
         finally:

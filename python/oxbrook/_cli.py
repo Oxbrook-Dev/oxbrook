@@ -498,6 +498,8 @@ def routes(args: argparse.Namespace) -> int:
 
     rows = []
     for route in app.routes:
+        if route.asgi is not None:
+            continue  # one row per mounted app, below
         notes = []
         if route.websocket:
             notes.append("websocket")
@@ -546,6 +548,21 @@ def routes(args: argparse.Namespace) -> int:
         if mount.fallback:
             notes.append(f"fallback {mount.fallback}")
         rows.append(("GET", f"{path}*", mount.directory, notes))
+
+    for asgi in app.asgi_mounts:
+        path = asgi.prefix if asgi.prefix == "/" else f"{asgi.prefix}/"
+        # Every route of a mount shares its declarations; the first stands for all.
+        first = next(r for r in app.routes if r.asgi is asgi)
+        notes = ["asgi app"]
+        if first.rate_limit is not None:
+            notes.append(describe_limit(first.rate_limit))
+        auth = describe_auth(first.auth, app.auth)
+        if auth:
+            notes.append(auth if auth == "public" else f"auth {auth}")
+        target = asgi.app if callable(asgi.app) and hasattr(asgi.app, "__qualname__") \
+            else type(asgi.app)
+        handler = f"{getattr(target, '__module__', '?')}.{getattr(target, '__qualname__', '?')}"
+        rows.append(("*", f"{path}*", handler, notes))
 
     if args.json:
         print(json.dumps([

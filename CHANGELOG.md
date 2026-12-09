@@ -5,6 +5,20 @@ top. While the version is `0.x`, a minor release may change the API and a patch
 release does not; changes that break existing code are listed under
 **Breaking** in the release that makes them.
 
+## Unreleased
+
+- **Added: `app.mount(prefix, asgi_app)`.** A Django, Starlette, FastAPI or
+  any ASGI 3 application is served under a prefix, so a service can move to
+  Oxbrook a route at a time with the old application answering the rest; at
+  `"/"` it answers whatever no route matches. Its requests are routes of the
+  app: `auth=`, `rate_limit=`, middleware, CORS, compression, metrics,
+  `max_body` and `request_timeout` apply. The scope's `root_path` is the
+  prefix, so the application builds its own URLs under it; bodies stream both
+  ways with backpressure; its lifespan runs once per worker loop. HTTP only.
+- **Fixed: a `HEAD` on a streamed route no longer says `Content-Length: 0`.**
+  The length of a stream is not known, so it is left out, and a length the
+  handler set itself is kept.
+
 ## 0.5.0 — 2026-12-07
 
 - **Breaking: a lifespan may not yield `keys`, `items`, `values` or `get`.**

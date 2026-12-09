@@ -674,6 +674,11 @@ def streamed_responses() -> None:
               f"a streamed CSV: {r.status_code} {r.text!r}")
         check(r.headers.get("content-type") == "text/csv" and r.headers.get("x-rows") == "3",
               f"its headers: {dict(r.headers)}")
+        # A stream's length is unknown until it ends; HEAD said 0, which a
+        # client takes for an empty file.
+        r = client.head("/csv")
+        check(r.status_code == 200 and "content-length" not in r.headers and not r.content,
+              f"HEAD on a stream claims a length: {dict(r.headers)}")
         r = client.get("/accepted")
         check(r.status_code == 202 and r.headers.get("x-via") == "reply" and r.content == b"ok",
               f"a Reply around a stream: {r.status_code} {dict(r.headers)}")

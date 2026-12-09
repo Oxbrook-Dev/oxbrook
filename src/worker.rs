@@ -151,6 +151,7 @@ impl Drainer {
                     after: pyo3::sync::PyOnceLock::new(),
                     kept: Some(kept.clone()),
                     waited: item.queued_at.map(|at| at.elapsed()),
+                    version: item.version,
                 },
             )?;
             let responder = Py::new(

@@ -141,7 +141,7 @@ jobs:
           uv pip install --python ${{ matrix.venv }}/bin/python \
             maturin "httpx[http2]" cryptography openapi-spec-validator websockets redis mcp coverage pydantic \
             asyncpg "sqlalchemy[asyncio]" alembic "pyjwt[crypto]" brotlicffi prometheus-client pytest \
-            opentelemetry-sdk
+            opentelemetry-sdk fastapi django
 
       - name: Confirm the interpreter is the one asked for
         run: |
@@ -226,7 +226,7 @@ jobs:
         run: |
           uv venv --python ${{ matrix.python }} .venv
           uv pip install --python .venv/Scripts/python.exe `
-            maturin "httpx[http2]" cryptography openapi-spec-validator websockets redis mcp pydantic "pyjwt[crypto]" brotlicffi prometheus-client pytest opentelemetry-sdk
+            maturin "httpx[http2]" cryptography openapi-spec-validator websockets redis mcp pydantic "pyjwt[crypto]" brotlicffi prometheus-client pytest opentelemetry-sdk fastapi django
 
       - name: Confirm the interpreter is the one asked for
         run: |

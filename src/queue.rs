@@ -62,6 +62,8 @@ pub struct Pending {
     pub queued_at: Option<Instant>,
     /// The client's address, through any trusted proxies.
     pub client: Option<std::net::IpAddr>,
+    /// The protocol the request came over: "1.0", "1.1" or "2".
+    pub version: &'static str,
 }
 
 pub struct WorkerQueue {

@@ -234,6 +234,11 @@ async def open_(_: Request):
     return []
 
 app.include(api)
+
+async def legacy(scope, receive, send):
+    pass
+
+app.mount("/legacy", legacy, rate_limit=RateLimit("1/second"))
 '''
 
 
@@ -255,6 +260,11 @@ def routes_show_limits_and_probes(directory: Path) -> None:
         check(note in rows.get(path, ""), f"{path} is not listed as {note}:\n{table}")
     check("every route: limit 100/minute" in table,
           f"the app's own limit is not stated:\n{table}")
+    # A mounted ASGI app is one row, not a catch-all per method.
+    mounted = [line for line in table.splitlines() if "legacy" in line]
+    check(len(mounted) == 1 and mounted[0].split()[:3] == ["*", "/legacy/*", "limited.legacy"]
+          and "asgi app" in mounted[0] and "limit 1/second" in mounted[0],
+          f"the mounted app is not listed once, with its limit:\n{table}")
 
     listed = json.loads(oxbrook("routes", "limited:app", "--json", cwd=directory).stdout)
     by_path = {row["path"]: row for row in listed}

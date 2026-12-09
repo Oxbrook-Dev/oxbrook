@@ -101,6 +101,21 @@ than a server that is 6% slower.
 Each has an explicit escape hatch — `request_timeout=0`, `max_body=...`,
 `debug=True` — for deployments where the trade-off has been measured.
 
+## Its own server, with ASGI at the edge
+
+Oxbrook is not an ASGI framework, and that is the architecture rather than an
+omission: an ASGI server hands every request to Python as a scope dict and
+takes the response back as messages, and the gains above come from not doing
+that. Parsing, routing, coercion, CORS, rate limits, compression and metrics
+happen in Rust, around the worker loop or instead of waking it.
+
+The cost is the ASGI ecosystem's middleware, which expects to own the
+response. The protections it usually supplies are built in for that reason.
+What remains, an existing application or a library that is an application in
+its own right (an admin site, a GraphQL endpoint), is served with `app.mount`:
+the ASGI protocol at the edge, for the requests that need it, behind the same
+routing and protections as every other route.
+
 ## Approaches that were tried and replaced
 
 Each of these shipped before it was replaced. They are documented because the

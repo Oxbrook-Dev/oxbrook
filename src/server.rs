@@ -570,6 +570,15 @@ fn lend_slot(req: &mut hyper::Request<Incoming>, slot: &ConnectionSlot) {
 
 /// An HTTP/2 extended CONNECT for a WebSocket (RFC 8441): the same handshake
 /// as an HTTP/1.1 upgrade, carried on one stream of a shared connection.
+/// The protocol version as ASGI spells it, for a mounted ASGI app's scope.
+fn http_version(version: Version) -> &'static str {
+    match version {
+        Version::HTTP_10 => "1.0",
+        Version::HTTP_2 => "2",
+        _ => "1.1",
+    }
+}
+
 fn websocket_connect(req: &hyper::Request<Incoming>) -> bool {
     req.method() == Method::CONNECT
         && req
@@ -966,6 +975,20 @@ fn encoded(plan: &Plan, headers: &mut hyper::HeaderMap) {
     }
 }
 
+/// The reply's content type, unless it has none. Every reply Oxbrook builds
+/// has one; an empty one is a mounted ASGI app's reply that sent none, such
+/// as a redirect or a 204, which must not gain a `Content-Type` here.
+fn with_type(
+    builder: hyper::http::response::Builder,
+    content_type: String,
+) -> hyper::http::response::Builder {
+    if content_type.is_empty() {
+        builder
+    } else {
+        builder.header(CONTENT_TYPE, content_type)
+    }
+}
+
 pub(crate) fn full(bytes: Bytes) -> Out {
     Full::new(bytes).map_err(|never| match never {}).boxed()
 }
@@ -1257,6 +1280,7 @@ async fn upgrade_websocket(
                 deferred: false,
                 handoff: None,
                 connection: None,
+                version: http_version(req.version()),
                 cancel: Some(cancel.clone()),
                 queued_at: None,
                 client: Some(client),
@@ -1297,9 +1321,8 @@ async fn upgrade_websocket(
                     Body::Full(bytes) => Bytes::from(bytes),
                     Body::Stream(..) | Body::File(_) => Bytes::new(),
                 };
-                let mut builder = Response::builder()
-                    .status(reply.status)
-                    .header(CONTENT_TYPE, reply.content_type);
+                let mut builder =
+                    with_type(Response::builder().status(reply.status), reply.content_type);
                 for (name, value) in &reply.headers {
                     builder = builder.header(name.as_str(), value.as_str());
                 }
@@ -1348,6 +1371,7 @@ async fn upgrade_websocket(
             cancel: None,
             queued_at: None,
             client: Some(client),
+            version: http_version(req.version()),
         },
     );
     if queued.is_none() {
@@ -1717,6 +1741,7 @@ async fn handle(
     let method = req.method().as_str().to_owned();
     let path = req.uri().path().to_owned();
     let query = req.uri().query().map(str::to_owned);
+    let version = http_version(req.version());
     // Moved, not copied: handing the whole map over costs nothing, and a
     // handler that never reads a header never pays to convert one.
     let headers = std::mem::take(req.headers_mut());
@@ -1786,6 +1811,7 @@ async fn handle(
         cancel: cancel.clone(),
         queued_at: None,
         client: Some(client),
+        version,
     };
 
     // No Python involvement on this thread: plain Rust data plus one byte
@@ -1873,17 +1899,25 @@ async fn handle(
             };
             if head {
                 let length = match &reply.body {
-                    Body::Full(bytes) => bytes.len(),
-                    Body::Stream(..) | Body::File(_) => 0,
+                    Body::Full(bytes) => Some(bytes.len()),
+                    Body::Stream(..) | Body::File(_) => None,
                 };
-                let mut builder = Response::builder()
-                    .status(reply.status)
-                    .header(CONTENT_TYPE, reply.content_type);
+                let mut builder =
+                    with_type(Response::builder().status(reply.status), reply.content_type);
                 // The length a GET would have is the compressed one, which is
                 // not worth compressing the body to learn: RFC 9110 lets a
-                // HEAD leave it out.
-                if !matches!(plan, Plan::Encode(_)) {
-                    builder = builder.header(CONTENT_LENGTH, length);
+                // HEAD leave it out. A stream's is unknown, so it is left out
+                // too, rather than claiming 0. A handler that knows the length
+                // and sent it itself — a mounted ASGI app answering HEAD with
+                // an empty body — is believed.
+                let stated = reply
+                    .headers
+                    .iter()
+                    .any(|(name, _)| name.eq_ignore_ascii_case("content-length"));
+                if !matches!(plan, Plan::Encode(_)) && !stated {
+                    if let Some(length) = length {
+                        builder = builder.header(CONTENT_LENGTH, length);
+                    }
                 }
                 for (name, value) in &reply.headers {
                     builder = builder.header(name.as_str(), value.as_str());
@@ -1953,9 +1987,8 @@ async fn handle(
                     StreamBody::new(chunks).boxed()
                 }
             };
-            let mut builder = Response::builder()
-                .status(reply.status)
-                .header(CONTENT_TYPE, reply.content_type);
+            let mut builder =
+                with_type(Response::builder().status(reply.status), reply.content_type);
             for (name, value) in &reply.headers {
                 builder = builder.header(name.as_str(), value.as_str());
             }

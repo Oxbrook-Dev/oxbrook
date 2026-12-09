@@ -4,6 +4,8 @@ import sys
 from typing import Any
 
 from . import _auth, _limits, _openapi
+from ._asgi import METHODS as ASGI_METHODS
+from ._asgi import AsgiMount
 from ._auth import UNSET
 from ._blocking import Pool as BlockingPool
 from ._compression import Compression
@@ -168,6 +170,7 @@ class App:
         """
         self.routes: list[RouteInfo] = []
         self.mounts: list[StaticMount] = []
+        self.asgi_mounts: list[AsgiMount] = []
         self._middleware: list[Any] = []
         self._exception_handlers: dict[type, Any] = {}
         if access_log:
@@ -321,7 +324,18 @@ class App:
         return decorator
 
     def _add(self, route: RouteInfo) -> None:
-        """Register a route, refusing one the router could not hold.
+        """Register a route, refusing one the router could not hold."""
+        self._check_free(route)
+        if route.pool is not None:
+            # A Router builds its routes before it knows an app, so this is the
+            # first moment a blocking route can be told where to run.
+            route.pool.pool = self._blocking
+        # Likewise the app's own declaration: the last one out, applied here.
+        route.auth = _auth.resolve(route.auth, self.auth)
+        self.routes.append(route)
+
+    def _check_free(self, route: RouteInfo) -> None:
+        """Refuse a route the router could not hold.
 
         The radix tree rejects two routes of the same shape, and it is built
         when the server starts — on whatever thread called `serve`, which for
@@ -354,13 +368,6 @@ class App:
                         "router cannot tell apart"
                     )
                 )
-        if route.pool is not None:
-            # A Router builds its routes before it knows an app, so this is the
-            # first moment a blocking route can be told where to run.
-            route.pool.pool = self._blocking
-        # Likewise the app's own declaration: the last one out, applied here.
-        route.auth = _auth.resolve(route.auth, self.auth)
-        self.routes.append(route)
 
     def get(self, path: str, tool: bool = False, *, cancel_on_disconnect: bool = True,
             blocking: bool = False, auth: Any = UNSET, rate_limit: Any = UNSET,
@@ -453,6 +460,70 @@ class App:
                 raise ValueError(f"static files at {prefix} conflict with the mount at "
                                  f"{existing.prefix}")
         self.mounts.append(mount)
+
+    def mount(self, prefix: str, app: Any, *, auth: Any = UNSET,
+              rate_limit: Any = UNSET) -> None:
+        """Serve an ASGI application under `prefix`.
+
+            from legacy.asgi import application     # Django, Starlette, FastAPI...
+
+            app.mount("/legacy", application)
+            app.mount("/admin", admin_app, auth=staff)
+
+        Every request for `prefix` or a path under it, in any method, goes to
+        `app`. The rest of the app's routes are unchanged, so a service can
+        move to Oxbrook a route at a time with the old application still
+        answering the rest. Mounted at `"/"`, the application answers whatever
+        no route of this app matches.
+
+        The mounted application sees the request as an ASGI server would show
+        it: `path` is the whole path and `root_path` the prefix, so it finds its
+        own routes and writes its own URLs as it would behind a reverse proxy
+        that strips nothing. Its responses are sent as it sends them; one whose
+        body comes in several messages is streamed, with backpressure.
+
+        Its requests are routes of this app, so what applies to a route applies
+        to them: `auth=` and `rate_limit=` here, and the app's own, its
+        middleware, CORS, compression, metrics, `max_body` and
+        `request_timeout`. CORS is best configured in one of the two
+        applications, not both, or a response carries its headers twice. The
+        routes are left out of the OpenAPI document and away from agents.
+
+        The application's lifespan runs on every worker loop, once per loop,
+        like `worker_lifespan`: what its startup builds is that loop's alone,
+        which is what lets a database pool made there work. Startup work that
+        must happen once per process belongs in this app's `lifespan` instead.
+        An application that does not support the lifespan protocol, such as
+        Django's, is served without it. A failed startup stops the server.
+
+        Only HTTP: a WebSocket request is not passed to a mounted application.
+        """
+        if prefix != "/":
+            if not prefix:
+                raise ValueError("mount() needs a prefix, such as '/legacy', or '/' for all")
+            check_prefix(prefix)
+        where = f"mount {prefix}"
+        auth = _auth.check(auth, where)
+        rate_limit = _limits.check(rate_limit, where)
+        if any(existing.prefix == prefix for existing in self.asgi_mounts):
+            raise ValueError(f"an ASGI application is already mounted at {prefix}")
+        mount = AsgiMount(prefix, app)
+        whole, under = mount.handlers()
+        routes = []
+        for method in ASGI_METHODS:
+            for pattern in mount.patterns():
+                route = build_route(under if "{" in pattern else whole, method, pattern)
+                route.asgi = mount
+                route.auth = auth
+                route.rate_limit = None if rate_limit is UNSET else rate_limit
+                routes.append(route)
+        # Every route checked before any is added, so a conflict leaves
+        # nothing half-mounted.
+        for route in routes:
+            self._check_free(route)
+        for route in routes:
+            self._add(route)
+        self.asgi_mounts.append(mount)
 
     def patch(self, path: str, tool: bool = False, *, cancel_on_disconnect: bool = True,
             blocking: bool = False, auth: Any = UNSET, rate_limit: Any = UNSET,

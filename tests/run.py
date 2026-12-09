@@ -33,7 +33,7 @@ SUITES = [
     "lifespan", "cors",
     "uploads", "origins", "auth", "oidc", "login", "cli", "files", "compressed", "health",
     "metrics", "telemetry", "limits", "settings", "after", "scaffold", "protocols", "cancellation",
-    "verify",
+    "asgi", "verify",
 ]
 
 #: What a built wheel is checked with, in `[tool.cibuildwheel]`. A subset,

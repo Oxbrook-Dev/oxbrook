@@ -166,6 +166,9 @@ class RouteInfo:
     """Exception handlers from its routers, the nearest router's winning."""
     recheck: float | None = None
     """For a socket: seconds between runs of its `auth=` while it is open."""
+    asgi: Any = None
+    """The `AsgiMount` this route serves, for one of `app.mount`'s routes:
+    left out of the OpenAPI document, which cannot describe another app."""
 
 
 #: Every `{name}` and `{*name}`, whatever it is called. Two routes conflict in

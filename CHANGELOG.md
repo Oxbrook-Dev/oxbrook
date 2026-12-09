@@ -7,8 +7,8 @@ release does not; changes that break existing code are listed under
 
 ## Unreleased
 
-- **Added: `app.mount(prefix, asgi_app)`.** A Django, Starlette, FastAPI or
-  any ASGI 3 application is served under a prefix, so a service can move to
+- **Added: `app.mount(prefix, asgi_app)`, and `Router.mount`.** A Django,
+  Starlette, FastAPI or any ASGI 3 application is served under a prefix, so a service can move to
   Oxbrook a route at a time with the old application answering the rest; at
   `"/"` it answers whatever no route matches. Its requests are routes of the
   app: `auth=`, `rate_limit=`, middleware, CORS, compression, metrics,

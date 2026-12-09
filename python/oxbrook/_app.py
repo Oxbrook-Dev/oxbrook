@@ -4,8 +4,7 @@ import sys
 from typing import Any
 
 from . import _auth, _limits, _openapi
-from ._asgi import METHODS as ASGI_METHODS
-from ._asgi import AsgiMount
+from ._asgi import AsgiMount, check_mount_prefix
 from ._auth import UNSET
 from ._blocking import Pool as BlockingPool
 from ._compression import Compression
@@ -498,32 +497,28 @@ class App:
 
         Only HTTP: a WebSocket request is not passed to a mounted application.
         """
-        if prefix != "/":
-            if not prefix:
-                raise ValueError("mount() needs a prefix, such as '/legacy', or '/' for all")
-            check_prefix(prefix)
+        check_mount_prefix(prefix)
         where = f"mount {prefix}"
         auth = _auth.check(auth, where)
         rate_limit = _limits.check(rate_limit, where)
         if any(existing.prefix == prefix for existing in self.asgi_mounts):
             raise ValueError(f"an ASGI application is already mounted at {prefix}")
-        mount = AsgiMount(prefix, app)
-        whole, under = mount.handlers()
-        routes = []
-        for method in ASGI_METHODS:
-            for pattern in mount.patterns():
-                route = build_route(under if "{" in pattern else whole, method, pattern)
-                route.asgi = mount
-                route.auth = auth
-                route.rate_limit = None if rate_limit is UNSET else rate_limit
-                routes.append(route)
-        # Every route checked before any is added, so a conflict leaves
-        # nothing half-mounted.
+        routes = AsgiMount(prefix, app).routes()
+        for route in routes:
+            route.auth = auth
+            route.rate_limit = None if rate_limit is UNSET else rate_limit
+        self._add_mounted(routes)
+
+    def _add_mounted(self, routes: list[RouteInfo]) -> None:
+        """Add a mount's routes, every one checked before any is added, so a
+        conflict leaves nothing half-mounted; then the mounts they serve."""
         for route in routes:
             self._check_free(route)
         for route in routes:
             self._add(route)
-        self.asgi_mounts.append(mount)
+        for route in routes:
+            if route.asgi not in self.asgi_mounts:
+                self.asgi_mounts.append(route.asgi)
 
     def patch(self, path: str, tool: bool = False, *, cancel_on_disconnect: bool = True,
             blocking: bool = False, auth: Any = UNSET, rate_limit: Any = UNSET,
@@ -558,8 +553,11 @@ class App:
         prefix = check_prefix(prefix)
         # Mounts first: refusing one under auth= leaves nothing half-added.
         mounts = router._mounts(prefix)
-        for route in router._flatten(prefix, []):
-            self._add(route)
+        routes = router._flatten(prefix, [])
+        for route in routes:
+            if route.asgi is None:
+                self._add(route)
+        self._add_mounted([route for route in routes if route.asgi is not None])
         for full, directory, options in mounts:
             self.static(full, directory, **options)
 

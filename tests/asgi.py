@@ -23,7 +23,7 @@ import threading
 import time
 
 import httpx
-from oxbrook import App, RateLimit, Request
+from oxbrook import App, RateLimit, Request, Router
 from oxbrook.auth import Bearer, Principal
 from oxbrook.testing import TestClient
 
@@ -485,6 +485,77 @@ def routes_like_any_other() -> None:
         check(client.get("/old").json()["path"] == "/old", "the rest did not reach the mount")
 
 
+def routers_mount_apps() -> None:
+    """A mount on a router is under its prefix and its declarations, and those
+    of the routers that include it."""
+    seen: list[str] = []
+    started = threading.Event()
+
+    async def check_token(token: str):
+        return Principal(subject="staff") if token == "good" else None
+
+    async def with_lifespan(scope, receive, send):
+        if scope["type"] == "lifespan":
+            await receive()
+            started.set()
+            await send({"type": "lifespan.startup.complete"})
+            await receive()
+            await send({"type": "lifespan.shutdown.complete"})
+            return
+        await scope_echo(scope, receive, send)
+
+    inner = Router(prefix="/admin", auth=Bearer(verify=check_token))
+
+    @inner.middleware
+    async def mark(request: Request, call_next):
+        seen.append(request.path)
+        reply = await call_next(request)
+        reply.headers["x-router"] = "inner"
+        return reply
+
+    inner.mount("/legacy", with_lifespan)
+    inner.mount("/", scope_echo, auth=None)    # the router's own prefix, public
+    outer = Router(prefix="/v1")
+    outer.include(inner)
+    app = App(openapi_url=None, docs_url=None)
+    app.include(outer)
+    check(len(app.asgi_mounts) == 2, f"the app knows {len(app.asgi_mounts)} mounts, not 2")
+
+    with TestClient(app) as client:
+        check(started.wait(5), "a router mount's lifespan did not run")
+        r = client.get("/v1/admin/legacy/x")
+        check(r.status_code == 401, f"the router's auth= did not cover its mount: {r.status_code}")
+        r = client.get("/v1/admin/legacy/x", headers={"authorization": "Bearer good"})
+        check(r.status_code == 200 and r.json()["root_path"] == "/v1/admin/legacy"
+              and r.json()["path"] == "/v1/admin/legacy/x",
+              f"a router mount's paths: {r.status_code} {r.text[:120]}")
+        check(r.headers.get("x-router") == "inner" and "/v1/admin/legacy/x" in seen,
+              "the router's middleware did not run around its mount")
+        r = client.get("/v1/admin/anything")
+        check(r.status_code == 200 and r.json()["root_path"] == "/v1/admin",
+              f"a mount at the router's own prefix: {r.status_code} {r.text[:120]}")
+
+    late = Router(prefix="/late")
+    App(openapi_url=None, docs_url=None).include(late)
+    try:
+        late.mount("/x", scope_echo)
+        failures.append("a router accepted a mount after it was included")
+    except RuntimeError:
+        pass
+    try:
+        Router(prefix="/r").mount("/x", object())
+        failures.append("Router.mount accepted something that is not an ASGI app")
+    except TypeError:
+        pass
+    twice = Router(prefix="/r")
+    twice.mount("/x", scope_echo)
+    try:
+        twice.mount("/x", scope_echo)
+        failures.append("a router accepted two mounts at one prefix")
+    except ValueError:
+        pass
+
+
 def refusals() -> None:
     app = App(openapi_url=None, docs_url=None)
 
@@ -704,6 +775,7 @@ def main() -> None:
         failures_in_the_app,
         the_lifespan,
         routes_like_any_other,
+        routers_mount_apps,
         refusals,
         starlette_app,
         fastapi_app,

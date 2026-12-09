@@ -32,6 +32,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from . import _auth, _limits
+from ._asgi import AsgiMount, check_app, check_mount_prefix
 from ._auth import UNSET
 from ._errors import register
 from ._files import build_mount
@@ -103,6 +104,8 @@ class Router:
         self._children: list[tuple[Router, str]] = []
         #: Static mounts, as (prefix on this router, directory, options).
         self._statics: list[tuple[str, Any, dict[str, Any]]] = []
+        #: Mounted ASGI apps, as (prefix on this router, app, auth, rate_limit).
+        self._asgis: list[tuple[str, Any, Any, Any]] = []
         self._included = False
 
     def __repr__(self) -> str:
@@ -256,6 +259,27 @@ class Router:
         build_mount(_join(self.prefix, prefix), directory, **options)
         self._statics.append((prefix, directory, options))
 
+    def mount(self, prefix: str, app: Any, *, auth: Any = UNSET,
+              rate_limit: Any = UNSET) -> None:
+        """Serve an ASGI application under `prefix` on this router. See
+        `App.mount`; `prefix` is joined to the router's own, and `"/"` means
+        the router's prefix itself.
+
+        The mount's requests are this router's routes: its middleware,
+        exception handlers, `auth=` and `rate_limit=` apply to them, and those
+        of routers that include it, unless the mount declares its own.
+        """
+        self._mutable(f"an ASGI application at {prefix}")
+        check_mount_prefix(prefix)
+        where = f"mount {prefix} on {self!r}"
+        auth = _auth.check(auth, where)
+        rate_limit = _limits.check(rate_limit, where)
+        # Checked here, at the call that is wrong, rather than at `include`.
+        check_app(app, prefix)
+        if any(existing == prefix for existing, *_ in self._asgis):
+            raise ValueError(f"an ASGI application is already mounted at {prefix} on {self!r}")
+        self._asgis.append((prefix, app, auth, rate_limit))
+
     def exception_handler(self, exc_class: type):
         """Map an exception to a response for this router's routes, and the
         routes of routers it includes. See `App.exception_handler`.
@@ -345,6 +369,15 @@ class Router:
             route.handlers = dict(handlers)
             route.recheck = declared.recheck
             routes.append(route)
+        for prefix, app, own_auth, own_limit in self._asgis:
+            limit = own_limit if own_limit is not UNSET else rate_limit
+            for route in AsgiMount(_join(base, prefix), app).routes():
+                route.middleware = list(chain)
+                route.auth = own_auth if own_auth is not UNSET else auth
+                route.rate_limit = None if limit is UNSET else limit
+                route.tags = list(tags)
+                route.handlers = dict(handlers)
+                routes.append(route)
         for child, child_prefix in self._children:
             routes.extend(child._flatten(base + child_prefix, chain, (*seen, self), auth,
                                          rate_limit, tags, handlers))

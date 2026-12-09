@@ -79,6 +79,17 @@ def check_app(app: Any, prefix: str) -> Any:
     return app
 
 
+def check_mount_prefix(prefix: str) -> str:
+    """`"/"` for everything, or a prefix like a router's."""
+    from ._routers import check_prefix
+
+    if prefix != "/":
+        if not prefix:
+            raise ValueError("mount() needs a prefix, such as '/legacy', or '/' for all")
+        check_prefix(prefix)
+    return prefix
+
+
 def _text(value: bytes) -> str:
     """A header value as the str the responder takes. UTF-8 when it decodes,
     which round-trips exactly; latin-1 otherwise, which at least keeps it."""
@@ -103,6 +114,20 @@ class AsgiMount:
         if self.prefix == "/":
             return ["/", "/{*_asgi_path}"]
         return [self.prefix, f"{self.prefix}/", f"{self.prefix}/{{*_asgi_path}}"]
+
+    def routes(self) -> list[Any]:
+        """One route per method and pattern, marked as this mount's. Their
+        `auth`, rate limit and middleware are the caller's to set."""
+        from ._routing import build_route
+
+        whole, under = self.handlers()
+        routes = []
+        for method in METHODS:
+            for pattern in self.patterns():
+                route = build_route(under if "{" in pattern else whole, method, pattern)
+                route.asgi = self
+                routes.append(route)
+        return routes
 
     def handlers(self) -> tuple[Any, Any]:
         """(for a pattern without the catch-all, for one with it). Two because

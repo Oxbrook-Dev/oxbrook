@@ -109,6 +109,25 @@ carries its headers twice. The mount's routes are left out of the OpenAPI
 document, since they are the other application's to describe, and are never
 offered to agents.
 
+A router can mount an application too, under its own prefix and its own
+declarations:
+
+```python
+admin = Router(prefix="/admin", auth=staff)
+
+@admin.middleware
+async def audit(request, call_next):
+    ...
+
+admin.mount("/legacy", legacy_admin)     # /admin/legacy, staff only, audited
+admin.mount("/", admin_dashboard)        # /admin itself
+app.include(admin)
+```
+
+The router's middleware, exception handlers, `auth=` and `rate_limit=` apply
+to the mount, and those of the routers that include it, unless the mount
+declares its own. `"/"` mounts the application at the router's own prefix.
+
 `oxbrook routes` lists a mount as one row, naming the application's type:
 
 ```

@@ -162,6 +162,9 @@ make bench-guard BASE=0.4.1   # against another one
 ```
 
 Only a ratio from one session is compared, never numbers from different days.
+`tools/remote.sh HOST verify` and `tools/remote.sh HOST guard` run the suites
+or the guard on another Linux machine over SSH, from wheels built here, for a
+second opinion from real Linux hardware.
 A shared CI runner cannot hold a throughput number steady, so this runs on a
 quiet machine of your own, not in CI. A new feature gets a scenario in
 `bench/guard_app.py` once a release that has it exists to compare with.

@@ -141,6 +141,27 @@ make bench-container  # native against Docker, in one session
 
 `make bench-all` refuses to run on a host that fails preflight; pass
 `STRICT=` to override, and `PROFILE=quick` for a two-minute sanity pass.
+
+**A change to the request path is measured against the last release.** Speed
+is what the Rust core is for, so it is checked, not assumed. `make bench-guard`
+runs the hot paths (hello world, path and query parameters, a validated body,
+header parameters, dependencies, auth with router middleware, a compressed
+response, a small static file, a 404) on this checkout and on the previous
+release from PyPI, side by side on the same interpreter, alternating round by
+round, and fails when any of them is more than 5% slower. A scenario over the
+line gets as many rounds again before the verdict, so one noisy stretch does
+not fail a run. Run it after any change under `src/` or to the code a request
+passes through, and before every release:
+
+```bash
+make bench-guard              # against the release before HEAD
+make bench-guard BASE=0.4.1   # against another one
+```
+
+Only a ratio from one session is compared, never numbers from different days.
+A shared CI runner cannot hold a throughput number steady, so this runs on a
+quiet machine of your own, not in CI. A new feature gets a scenario in
+`bench/guard_app.py` once a release that has it exists to compare with.
 A fresh Linux benchmark host is set up by `bench/provision.sh`.
 
 Numbers from a shared vCPU are not reproducible and no amount of averaging
@@ -208,6 +229,13 @@ explains each in context; the short form:
    that writes JSON — responses, SSE, WebSockets, topics, MCP — calls
    `_schema.encode`. A new one must too, rather than `json.dumps`, whose
    `default=str` turns an unknown object into its repr.
+12. **A request does no setup work.** Anything that can be worked out once —
+   a middleware chain, a dependency's signature, a wrapper's name — is worked
+   out when the route is registered or the server starts. On the free-threaded
+   build some of it is far worse than slow: setting a function's `__name__`
+   stops every thread, and reading a shared function's signature takes a lock
+   that every worker loop queues on. `make bench-guard` catches the result;
+   a test that counts the work during requests catches the cause.
 
 ## Documentation
 
@@ -269,11 +297,14 @@ uvx cibuildwheel --platform linux --output-dir wheelhouse
 
 To cut a release:
 
-1. Move the `CHANGELOG.md` entry from *unreleased* to a date, and set the
+1. Run `make bench-guard` on a quiet machine. It must pass: a release is
+   never slower than the one before it on the hot paths. Put the ratios in
+   the release table on the performance page.
+2. Move the `CHANGELOG.md` entry from *unreleased* to a date, and set the
    version in `Cargo.toml`.
-2. Run the `release` workflow by hand. It builds everything with a `.devN`
+3. Run the `release` workflow by hand. It builds everything with a `.devN`
    version, publishes that to TestPyPI and installs it back from there.
-3. When that is green, commit, tag and push:
+4. When that is green, commit, tag and push:
 
    ```bash
    git tag v0.1.0
@@ -282,9 +313,9 @@ To cut a release:
 
    The tag must match `Cargo.toml`. The workflow builds and checks again, then
    uploads through the `pypi` environment. Pushing the tag publishes: the
-   environment has no required reviewer, so the dry run in step 2 is the gate.
+   environment has no required reviewer, so the dry run in step 3 is the gate.
    Tag the release commit by name if `main` has moved past it.
-4. Once it is on PyPI, refresh the template repository, which is exactly what
+5. Once it is on PyPI, refresh the template repository, which is exactly what
    `oxbrook new` writes. With the new version installed:
 
    ```bash

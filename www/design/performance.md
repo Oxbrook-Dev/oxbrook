@@ -198,6 +198,37 @@ trade-off governs body limits and error detail: fail safely by default, and set
 Numbers taken before that change describe a different server and are not
 comparable with the ones above.
 
+## Each release against the last
+
+Every release is measured against the one before it before it is tagged, and
+is not released if any hot path is more than 5% slower. `make bench-guard`
+runs both versions side by side on the same interpreter, the previous one
+installed from PyPI, alternating which goes first in each of five rounds, and
+reports the median of the per-round ratios. Ratios are what it publishes: an
+absolute number from one laptop on one day says little about the next.
+
+| scenario | 0.6.0 / 0.5.0 |
+|---|---:|
+| hello world | 1.01 |
+| path parameter | 1.00 |
+| query parameters | 0.99 |
+| validated JSON body | 1.00 |
+| header parameter | 1.00 |
+| two dependencies, one with teardown | **1.83** |
+| API key auth and router middleware | **51.5** |
+| 6 KB JSON, gzip | 1.02 |
+| 2 KiB static file | 0.98 |
+| 404 | 1.00 |
+
+Measured on the machine above, free-threaded 3.14.7, four worker loops, 64
+connections. Routes behind any middleware were about forty times slower than
+they should have been on the free-threaded build with several worker loops:
+the chain was rebuilt on every request, and part of that work pauses every
+thread. Dependencies read their signatures on every request. Both are now
+worked out once, when the route is registered. In absolute terms, a route
+with middleware and API key auth went from 2,400 to 128,000 requests a
+second, and the dependency route from 84,000 to 151,000.
+
 ## Slow handlers
 
 A handler that computes rather than awaits holds its worker loop until it

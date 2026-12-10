@@ -4,7 +4,7 @@ FT_PY  := 3.14.7+freethreaded
 # recorded before benchmarks ever left it. Anywhere else, uv fetches its own.
 GIL_PY := $(shell test -x /opt/homebrew/bin/python3.14 && echo /opt/homebrew/bin/python3.14 || echo 3.14)
 
-.PHONY: image-bench bench-auth bench-imbalance bench-streams bench-protocols bench-container machine bench-collect venvs build build-ft build-gil docs docs-serve coverage coverage-run coverage-rust coverage-all build-cov rust-report lint run bench bench-gil bench-cpu bench-cpu-gil sweep sweep-gil bench-all verify verify-gil up down logs image stack stack-down clean
+.PHONY: image-bench bench-guard bench-auth bench-imbalance bench-streams bench-protocols bench-container machine bench-collect venvs build build-ft build-gil docs docs-serve coverage coverage-run coverage-rust coverage-all build-cov rust-report lint run bench bench-gil bench-cpu bench-cpu-gil sweep sweep-gil bench-all verify verify-gil up down logs image stack stack-down clean
 
 venvs:
 	uv venv --python $(FT_PY) .venv
@@ -272,6 +272,20 @@ bench-imbalance: build-ft
 
 bench-streams: build-ft
 	.venv/bin/python bench/streams.py --python .venv/bin/python
+
+# The guard: the hot paths against the last release, in one session (I-176).
+# The base is the release before HEAD, installed from PyPI into its own venv on
+# exactly the interpreter .venv has, since a different patch release of Python
+# would be measured too. BASE=0.4.1 picks another.
+BASE ?= $(shell git describe --tags --abbrev=0 --match 'v*' HEAD^ 2>/dev/null | sed 's/^v//')
+GUARD_ARGS ?=
+
+bench-guard: build-ft
+	@test -n "$(BASE)" || (echo "no release tag to compare with; pass BASE=x.y.z" && exit 2)
+	@test -x .venv-base-$(BASE)/bin/python || ( \
+		uv venv -q --python "$$(.venv/bin/python -c 'import sys;print(sys._base_executable)')" .venv-base-$(BASE) && \
+		uv pip install -q --python .venv-base-$(BASE)/bin/python "oxbrook==$(BASE)")
+	.venv/bin/python bench/guard.py --base .venv-base-$(BASE)/bin/python $(GUARD_ARGS) $(STRICT)
 
 bench-auth: build-ft
 	.venv/bin/python bench/auth.py --python .venv/bin/python

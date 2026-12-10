@@ -198,7 +198,9 @@ def pins_this_minor_version() -> None:
 
 
 def agents_md_tells_the_truth() -> None:
-    template = ROOT / "python" / "oxbrook" / "_template"
+    # The installed package's copy, not the source tree's: the suite also runs
+    # against a wheel, from a checkout with no `python/` beside it.
+    template = Path(_cli.__file__).parent / "_template"
     agents = (template / "AGENTS.md").read_text(encoding="utf-8")
     site = re.search(r"^site_url:\s*(\S+)", (ROOT / "mkdocs.yml").read_text(encoding="utf-8"), re.M)
     if not site:

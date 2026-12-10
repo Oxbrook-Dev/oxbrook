@@ -2,7 +2,7 @@
 
 This file is for coding agents changing the Oxbrook repository itself. To
 build an application *with* Oxbrook, read
-<https://ishangavidusha.github.io/oxbrook/llms.txt> instead.
+<https://oxbrook-dev.github.io/oxbrook/llms.txt> instead.
 
 [`CONTRIBUTING.md`](CONTRIBUTING.md) is the whole of the rules: the build, the
 test suites, what a change needs, the invariants, documentation and commit

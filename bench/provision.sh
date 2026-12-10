@@ -24,7 +24,7 @@
 #     host is obvious before an hour is spent on it.
 set -euo pipefail
 
-REPO="${OXBROOK_REPO:-https://github.com/ishangavidusha/oxbrook.git}"
+REPO="${OXBROOK_REPO:-https://github.com/Oxbrook-Dev/oxbrook.git}"
 DIR="${OXBROOK_DIR:-$HOME/oxbrook}"
 FD_LIMIT=65536
 

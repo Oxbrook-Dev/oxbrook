@@ -1,9 +1,9 @@
 site_name: Oxbrook
 site_description: A fast Python REST framework with a Rust core, built-in streams, and agent-native interfaces.
 site_author: Ishanga Vidusha
-site_url: https://ishangavidusha.github.io/oxbrook/
-repo_url: https://github.com/ishangavidusha/oxbrook
-repo_name: ishangavidusha/oxbrook
+site_url: https://oxbrook-dev.github.io/oxbrook/
+repo_url: https://github.com/Oxbrook-Dev/oxbrook
+repo_name: Oxbrook-Dev/oxbrook
 docs_dir: www
 site_dir: site
 

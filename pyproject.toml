@@ -32,11 +32,11 @@ classifiers = [
 dependencies = ["pydantic>=2.9"]
 
 [project.urls]
-Homepage = "https://github.com/ishangavidusha/oxbrook"
-Documentation = "https://ishangavidusha.github.io/oxbrook/"
-Source = "https://github.com/ishangavidusha/oxbrook"
-Changelog = "https://github.com/ishangavidusha/oxbrook/blob/main/CHANGELOG.md"
-Issues = "https://github.com/ishangavidusha/oxbrook/issues"
+Homepage = "https://github.com/Oxbrook-Dev/oxbrook"
+Documentation = "https://oxbrook-dev.github.io/oxbrook/"
+Source = "https://github.com/Oxbrook-Dev/oxbrook"
+Changelog = "https://github.com/Oxbrook-Dev/oxbrook/blob/main/CHANGELOG.md"
+Issues = "https://github.com/Oxbrook-Dev/oxbrook/issues"
 
 
 [project.scripts]

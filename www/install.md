@@ -56,7 +56,7 @@ Building from the repository needs a Rust toolchain, uv, and Docker if the
 suites should cover durable topics:
 
 ```bash
-git clone https://github.com/ishangavidusha/oxbrook
+git clone https://github.com/Oxbrook-Dev/oxbrook
 cd oxbrook
 make venvs     # .venv (free-threaded 3.14t) and .venv-gil (standard 3.14)
 make build     # maturin develop --release into both

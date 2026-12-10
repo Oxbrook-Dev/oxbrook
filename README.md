@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/ishangavidusha/oxbrook/main/www/assets/logo-dark.svg">
-    <img alt="Oxbrook" src="https://raw.githubusercontent.com/ishangavidusha/oxbrook/main/www/assets/logo.svg" width="120">
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Oxbrook-Dev/oxbrook/main/www/assets/logo-dark.svg">
+    <img alt="Oxbrook" src="https://raw.githubusercontent.com/Oxbrook-Dev/oxbrook/main/www/assets/logo.svg" width="120">
   </picture>
 </p>
 
@@ -15,17 +15,17 @@
 <p align="center">
   <a href="https://pypi.org/project/oxbrook/"><img alt="PyPI" src="https://img.shields.io/pypi/v/oxbrook?color=C2410C"></a>
   <a href="https://pypi.org/project/oxbrook/"><img alt="Python versions" src="https://img.shields.io/pypi/pyversions/oxbrook?color=0E7490"></a>
-  <a href="https://github.com/ishangavidusha/oxbrook/actions/workflows/tests.yml"><img alt="Tests" src="https://github.com/ishangavidusha/oxbrook/actions/workflows/tests.yml/badge.svg?branch=main"></a>
-  <a href="https://ishangavidusha.github.io/oxbrook/"><img alt="Documentation" src="https://img.shields.io/badge/docs-oxbrook-0E7490"></a>
-  <a href="https://github.com/ishangavidusha/oxbrook/blob/main/LICENSE"><img alt="License: MIT" src="https://img.shields.io/pypi/l/oxbrook?color=555"></a>
+  <a href="https://github.com/Oxbrook-Dev/oxbrook/actions/workflows/tests.yml"><img alt="Tests" src="https://github.com/Oxbrook-Dev/oxbrook/actions/workflows/tests.yml/badge.svg?branch=main"></a>
+  <a href="https://oxbrook-dev.github.io/oxbrook/"><img alt="Documentation" src="https://img.shields.io/badge/docs-oxbrook-0E7490"></a>
+  <a href="https://github.com/Oxbrook-Dev/oxbrook/blob/main/LICENSE"><img alt="License: MIT" src="https://img.shields.io/pypi/l/oxbrook?color=555"></a>
 </p>
 
 <p align="center">
-  <a href="https://ishangavidusha.github.io/oxbrook/"><b>Documentation</b></a> ·
-  <a href="https://ishangavidusha.github.io/oxbrook/install/">Install</a> ·
-  <a href="https://ishangavidusha.github.io/oxbrook/design/performance/">Performance</a> ·
-  <a href="https://github.com/ishangavidusha/oxbrook/blob/main/CHANGELOG.md">Changelog</a> ·
-  <a href="https://github.com/ishangavidusha/oxbrook/blob/main/CONTRIBUTING.md">Contributing</a>
+  <a href="https://oxbrook-dev.github.io/oxbrook/"><b>Documentation</b></a> ·
+  <a href="https://oxbrook-dev.github.io/oxbrook/install/">Install</a> ·
+  <a href="https://oxbrook-dev.github.io/oxbrook/design/performance/">Performance</a> ·
+  <a href="https://github.com/Oxbrook-Dev/oxbrook/blob/main/CHANGELOG.md">Changelog</a> ·
+  <a href="https://github.com/Oxbrook-Dev/oxbrook/blob/main/CONTRIBUTING.md">Contributing</a>
 </p>
 
 ---
@@ -135,7 +135,7 @@ Apple Silicon, 10 cores, 64 connections. A CPU-bound handler gains 3.15x on
 four worker loops on the free-threaded build, against 1.03x on the GIL build.
 
 Hello world measures dispatch, not a framework. The
-[performance page](https://ishangavidusha.github.io/oxbrook/design/performance/)
+[performance page](https://oxbrook-dev.github.io/oxbrook/design/performance/)
 has the method, the machine, what each feature costs, and what has not been
 measured.
 
@@ -147,14 +147,14 @@ without touching the interpreter. It writes one byte to a socketpair only if no
 wakeup is already in flight, so a burst of requests collapses into a single
 wakeup, and each worker's asyncio loop schedules every queued handler in one
 callback. See
-[internals](https://ishangavidusha.github.io/oxbrook/design/internals/).
+[internals](https://oxbrook-dev.github.io/oxbrook/design/internals/).
 
 ## With a coding assistant
 
 Oxbrook looks like FastAPI but differs in ways an assistant will not guess.
-Point it at [`llms.txt`](https://ishangavidusha.github.io/oxbrook/llms.txt),
+Point it at [`llms.txt`](https://oxbrook-dev.github.io/oxbrook/llms.txt),
 or the whole documentation in one file,
-[`llms-full.txt`](https://ishangavidusha.github.io/oxbrook/llms-full.txt).
+[`llms-full.txt`](https://oxbrook-dev.github.io/oxbrook/llms-full.txt).
 Every documentation page has a Markdown copy, and a project made by
 `oxbrook new` carries an `AGENTS.md` that points there.
 
@@ -164,7 +164,7 @@ Every documentation page has a Markdown copy, and a project made by
 builds, but the API is not settled. While the version is `0.x`, a minor
 release may change the API and a patch release does not; every change that
 breaks code is listed in the
-[changelog](https://github.com/ishangavidusha/oxbrook/blob/main/CHANGELOG.md).
+[changelog](https://github.com/Oxbrook-Dev/oxbrook/blob/main/CHANGELOG.md).
 This is a personal project, not a supported product.
 
 Requires CPython 3.14, free-threaded (`python3.14t`) or standard, on Linux,
@@ -177,8 +177,8 @@ and what the performance page reports, is Linux and macOS.
 ## Contributing
 
 Building from source, running the suites and the project's conventions are in
-[CONTRIBUTING.md](https://github.com/ishangavidusha/oxbrook/blob/main/CONTRIBUTING.md).
+[CONTRIBUTING.md](https://github.com/Oxbrook-Dev/oxbrook/blob/main/CONTRIBUTING.md).
 
 ## License
 
-[MIT](https://github.com/ishangavidusha/oxbrook/blob/main/LICENSE).
+[MIT](https://github.com/Oxbrook-Dev/oxbrook/blob/main/LICENSE).

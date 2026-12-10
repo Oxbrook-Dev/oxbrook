@@ -1,6 +1,6 @@
 # {{title}}
 
-An HTTP API built with [Oxbrook](https://ishangavidusha.github.io/oxbrook/).
+An HTTP API built with [Oxbrook](https://oxbrook-dev.github.io/oxbrook/).
 
 ## Run it
 

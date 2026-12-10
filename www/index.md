@@ -88,13 +88,13 @@ request argument is the usual first one — or works the API out from the
 installed package's source, which takes it about twice as many steps. Give it
 the documentation instead:
 
-- [`llms.txt`](https://ishangavidusha.github.io/oxbrook/llms.txt) — an index of every page, with the rules that differ
+- [`llms.txt`](https://oxbrook-dev.github.io/oxbrook/llms.txt) — an index of every page, with the rules that differ
   from FastAPI at the top.
-- [`llms-full.txt`](https://ishangavidusha.github.io/oxbrook/llms-full.txt) — the whole documentation, API reference
+- [`llms-full.txt`](https://oxbrook-dev.github.io/oxbrook/llms-full.txt) — the whole documentation, API reference
   included, in one file.
 - Every page as Markdown: **Copy page** at the top of each page, or the page's
   path with `.md` in place of the trailing slash, such as
-  [`guide/routing.md`](https://ishangavidusha.github.io/oxbrook/guide/routing.md).
+  [`guide/routing.md`](https://oxbrook-dev.github.io/oxbrook/guide/routing.md).
 
 A project started with [`oxbrook new`](install.md#starting-a-project) carries
 an `AGENTS.md` that points an assistant at these and lists the rules it must

@@ -4,7 +4,7 @@ version = "0.5.0"
 edition = "2021"
 description = "Rust core of the Oxbrook Python web framework"
 license = "MIT"
-repository = "https://github.com/ishangavidusha/oxbrook"
+repository = "https://github.com/Oxbrook-Dev/oxbrook"
 # The crate is only ever built as the Python extension, through maturin.
 publish = false
 # What the source distribution carries: the crate, the tests, the licence and

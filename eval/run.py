@@ -57,7 +57,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 EVAL = ROOT / "eval"
 TASKS = EVAL / "tasks"
-PUBLIC_DOCS = "https://ishangavidusha.github.io/oxbrook/"
+PUBLIC_DOCS = "https://oxbrook-dev.github.io/oxbrook/"
 POSTGRES = "postgresql://oxbrook:oxbrook@127.0.0.1:5499/{db}"
 #: Installed into every run's environment: the network is closed to package
 #: indexes inside the sandbox.

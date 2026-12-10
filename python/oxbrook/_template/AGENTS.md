@@ -5,11 +5,11 @@ core. Oxbrook is probably not in your training data. It resembles FastAPI and
 differs from it in ways that break code written from FastAPI habits, so do not
 guess its API: **read the documentation first.**
 
-- Index of every page: <https://ishangavidusha.github.io/oxbrook/llms.txt>
+- Index of every page: <https://oxbrook-dev.github.io/oxbrook/llms.txt>
 - The whole documentation and API reference in one file:
-  <https://ishangavidusha.github.io/oxbrook/llms-full.txt>
+  <https://oxbrook-dev.github.io/oxbrook/llms-full.txt>
 - Any page as Markdown: its URL with `.md` for the trailing slash, such as
-  <https://ishangavidusha.github.io/oxbrook/guide/database.md>
+  <https://oxbrook-dev.github.io/oxbrook/guide/database.md>
 
 ## Commands
 
@@ -112,4 +112,4 @@ uv run oxbrook settings app.main:app       # list the settings and what is missi
 | Live updates (SSE, WebSockets) | `streams/topics.md`, `streams/sse.md`, `streams/websockets.md` |
 | Deploying | `running.md` |
 
-Each is under <https://ishangavidusha.github.io/oxbrook/>.
+Each is under <https://oxbrook-dev.github.io/oxbrook/>.

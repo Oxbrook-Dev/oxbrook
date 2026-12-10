@@ -61,6 +61,27 @@ def dependencies() -> None:
             "teardown did not run when the handler raised, so a resource leaks",
         )
 
+        # Signatures are read once, when the route is registered. Reading them
+        # per request cost two inspect.signature calls per dependency, each
+        # taking a lock on the shared function on the free-threaded build.
+        import inspect
+
+        read = 0
+        real = inspect.signature
+
+        def counting(*args, **kwargs):
+            nonlocal read
+            read += 1
+            return real(*args, **kwargs)
+
+        inspect.signature = counting
+        try:
+            for _ in range(3):
+                check(c.get("/q").status_code == 200, "/q failed")
+        finally:
+            inspect.signature = real
+        check(read == 0, f"dependency signatures were read {read} times during requests")
+
 
 def teardown_sees_the_outcome() -> None:
     """A generator dependency is finished like a `with` block, not closed.

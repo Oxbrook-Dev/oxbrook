@@ -45,7 +45,7 @@ _TEARDOWN = object()
 class Depends:
     """Marks a handler argument as supplied by a dependency."""
 
-    __slots__ = ("dependency", "use_cache")
+    __slots__ = ("_plan", "dependency", "use_cache")
 
     def __init__(self, dependency: Any, *, use_cache: bool = True) -> None:
         if not callable(dependency):
@@ -54,6 +54,12 @@ class Depends:
             )
         self.dependency = dependency
         self.use_cache = use_cache
+        # What the dependency declares and whether it takes the request,
+        # worked out once by `bind`. Reading a signature per request cost two
+        # `inspect.signature` calls per dependency, and on the free-threaded
+        # build each one takes a lock on the shared function, so worker loops
+        # queued behind one another.
+        self._plan: tuple[dict[str, Depends], bool] | None = None
 
     def __repr__(self) -> str:
         return f"Depends({getattr(self.dependency, '__name__', self.dependency)})"
@@ -85,6 +91,22 @@ def declared(fn: Any) -> dict[str, Depends]:
         for name, param in signature.parameters.items()
         if isinstance(param.default, Depends)
     }
+
+
+def _plan(marker: Depends, depth: int = 0) -> tuple[dict[str, Depends], bool]:
+    """Work out, once, what resolving `marker` needs; its own dependencies too.
+
+    Stops past the nesting limit rather than recursing forever on a cycle;
+    resolving then reaches the limit and raises, as it always has."""
+    plan = marker._plan
+    if plan is None:
+        fn = marker.dependency
+        plan = (declared(fn), _wants_request(fn))
+        marker._plan = plan
+    if depth < 20:
+        for sub in plan[0].values():
+            _plan(sub, depth + 1)
+    return plan
 
 
 def _name(fn: Any) -> str:
@@ -173,11 +195,15 @@ async def _resolve(
     if marker.use_cache and fn in cache:
         return cache[fn]
 
+    plan = marker._plan
+    if plan is None:
+        plan = marker._plan = (declared(fn), _wants_request(fn))
+    subs, wants_request = plan
     kwargs: dict[str, Any] = {}
-    for name, sub in declared(fn).items():
+    for name, sub in subs.items():
         kwargs[name] = await _resolve(sub, request, cache, stack, depth + 1)
 
-    args = (request,) if _wants_request(fn) else ()
+    args = (request,) if wants_request else ()
     produced = fn(*args, **kwargs)
 
     if inspect.isasyncgen(produced):
@@ -229,6 +255,8 @@ def _encodes(result: Any) -> None:
 
 def bind(handler: Any, dependencies: dict[str, Depends]) -> Any:
     """Wrap a handler so its dependencies are resolved per request."""
+    for marker in dependencies.values():
+        _plan(marker)
 
     async def wrapped(request, *socket, **params):
         # `socket` is the WebSocket, for a socket handler, which is called

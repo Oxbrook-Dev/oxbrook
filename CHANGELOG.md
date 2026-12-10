@@ -30,6 +30,16 @@ release does not; changes that break existing code are listed under
 - **Fixed: a `HEAD` on a streamed route no longer says `Content-Length: 0`.**
   The length of a stream is not known, so it is left out, and a length the
   handler set itself is kept.
+- **Middleware is about forty times faster with several worker loops.** Any
+  middleware, the app's or a router's, used to rebuild its chain on every
+  request, and part of that work pauses every thread on free-threaded Python.
+  With four worker loops a route behind middleware served about 2,000 to
+  4,000 requests a second; it now matches a route without any. The GIL build
+  and single-loop servers were not affected.
+- **Dependencies are faster.** A `Depends` route read each dependency's
+  signature twice per request; it is now read once, when the route is
+  registered. A route with two dependencies serves about 75% more requests
+  a second with four worker loops, and about twice as many with one.
 - **Fixed: pytest no longer warns about `TestClient`.** Importing it into a
   test module made pytest try to collect it as a test class.
 - **The project lives at `github.com/Oxbrook-Dev/oxbrook`**, and the

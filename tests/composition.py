@@ -385,6 +385,34 @@ def router_middleware_is_scoped_and_ordered(client: TestClient) -> None:
           "a router's middleware ran on a route outside that router")
 
 
+def the_chain_is_built_once(client: TestClient) -> None:
+    """The middleware chain used to be rebuilt on every request, wrapping each
+    link for exception mapping again; that wrapper renames the function it
+    makes, and on the free-threaded build a rename stops every thread. With
+    two worker loops any middleware cut throughput about fortyfold. Nothing
+    may build a link while requests are being served."""
+    import oxbrook._app as app_module
+
+    built = 0
+    real = app_module.guard_exceptions
+
+    def counting(*args, **kwargs):
+        nonlocal built
+        built += 1
+        return real(*args, **kwargs)
+
+    app_module.guard_exceptions = counting
+    try:
+        for _ in range(5):
+            response = client.get("/api/users/admin/stats", headers={"x-key": "k"})
+            check(response.status_code == 200, f"keyed request returned {response.status_code}")
+            response = client.get("/t/acme/me")
+            check(response.status_code == 200, f"/t/acme/me returned {response.status_code}")
+    finally:
+        app_module.guard_exceptions = real
+    check(built == 0, f"the middleware chain was rebuilt during requests ({built} links)")
+
+
 def inner_middleware_errors_reach_outer_middleware_as_replies(client: TestClient) -> None:
     """The defect found while building routers."""
     seen_by_app_middleware.clear()
@@ -588,6 +616,7 @@ def main() -> None:
         for step in (
             routers_mount_where_expected,
             router_middleware_is_scoped_and_ordered,
+            the_chain_is_built_once,
             inner_middleware_errors_reach_outer_middleware_as_replies,
             exception_handlers_map_by_class,
             failures_still_hide_detail,

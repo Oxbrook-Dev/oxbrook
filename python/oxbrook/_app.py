@@ -617,8 +617,8 @@ class App:
         def around(call):
             guarded = guard_exceptions(call, handlers)
 
-            async def link(request):
-                return as_reply(await guarded(request))
+            async def link(request, **params):
+                return as_reply(await guarded(request, **params))
 
             return link
 

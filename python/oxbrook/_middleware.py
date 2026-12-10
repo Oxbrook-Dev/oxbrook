@@ -54,9 +54,23 @@ def as_reply(result: Any) -> Reply:
     return result if isinstance(result, Reply) else Reply(result)
 
 
+class _Next:
+    """`call_next` for one request: the rest of the chain, holding that
+    request's path parameters, so the chain itself can be built once."""
+
+    __slots__ = ("_call", "_params")
+
+    def __init__(self, call: Any, params: dict[str, Any]) -> None:
+        self._call = call
+        self._params = params
+
+    def __call__(self, request: Any) -> Any:
+        return self._call(request, **self._params)
+
+
 def _link(middleware: Any, nxt: Any):
-    async def call(request):
-        return as_reply(await middleware(request, nxt))
+    async def call(request, **params):
+        return as_reply(await middleware(request, _Next(nxt, params)))
 
     return call
 
@@ -67,19 +81,25 @@ def wrap(handler: Any, middlewares: list[Any], around: Any = None) -> Any:
     `around`, when given, wraps every link of the chain. Exception mapping uses
     it, so an exception raised by one middleware reaches the next one out as a
     reply rather than as an exception.
+
+    The chain is built here, once, never per request. Building it per request
+    once ran `around` on every call, and the function it makes is renamed;
+    renaming a function stops every thread on the free-threaded build, so with
+    several worker loops any middleware at all cut throughput about fortyfold.
     """
 
-    async def dispatch(request, **params):
-        async def endpoint(req):
-            return as_reply(await handler(req, **params))
+    async def endpoint(req, **params):
+        return as_reply(await handler(req, **params))
 
-        call = endpoint
-        # Reversed so the first-registered middleware ends up outermost.
-        for middleware in reversed(middlewares):
-            call = _link(middleware, call)
-            if around is not None:
-                call = around(call)
-        return await call(request)
+    call = endpoint
+    # Reversed so the first-registered middleware ends up outermost.
+    for middleware in reversed(middlewares):
+        call = _link(middleware, call)
+        if around is not None:
+            call = around(call)
+
+    async def dispatch(request, **params):
+        return await call(request, **params)
 
     dispatch.__name__ = getattr(handler, "__name__", "handler")
     dispatch.__qualname__ = getattr(handler, "__qualname__", "handler")

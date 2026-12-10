@@ -371,6 +371,25 @@ impl Proxies {
         })
     }
 
+    /// Whether a trusted proxy says the client reached it over HTTPS. Only
+    /// the nearest proxy's word counts: the last `X-Forwarded-Proto` value,
+    /// which the peer wrote, since anything before it came from further out.
+    pub fn forwarded_https(&self, peer: IpAddr, headers: &HeaderMap) -> bool {
+        let trusted = match self {
+            Proxies::None => false,
+            Proxies::Hops(_) => true,
+            Proxies::Networks(networks) => Self::trusts(networks, peer),
+        };
+        trusted
+            && headers
+                .get_all("x-forwarded-proto")
+                .iter()
+                .next_back()
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.rsplit(',').next())
+                .is_some_and(|v| v.trim().eq_ignore_ascii_case("https"))
+    }
+
     /// The client's address: the peer's, unless the peer is a trusted proxy,
     /// in which case the nearest `X-Forwarded-For` entry no trusted proxy
     /// wrote. Read from the right, because each proxy appends: everything to

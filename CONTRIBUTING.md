@@ -7,6 +7,9 @@ scope, and that is cheaper to hear first.
 Small fixes, missing tests and documentation corrections are welcome without
 ceremony.
 
+A security problem is reported privately, never in an issue: see
+[SECURITY.md](SECURITY.md).
+
 ## Requirements
 
 - **CPython 3.14.** The free-threaded build (`python3.14t`) is the primary
@@ -50,7 +53,7 @@ C. The CI leg is what actually runs them.
 ## Tests
 
 ```bash
-make verify        # forty-six suites, free-threaded
+make verify        # forty-seven suites, free-threaded
 make verify-gil    # the same suites on the GIL build
 ```
 

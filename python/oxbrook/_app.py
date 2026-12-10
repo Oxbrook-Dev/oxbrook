@@ -22,6 +22,7 @@ from ._middleware import wrap as wrap_middleware
 from ._response import Response
 from ._routers import Router, check_prefix
 from ._routing import RouteInfo, build_route, route_shape
+from ._security import Security
 from ._streams import DROP_OLDEST, Topic
 from ._telemetry import Telemetry
 from ._workers import default_workers, gil_enabled
@@ -79,6 +80,7 @@ class App:
         lifespan: Any = None,
         worker_lifespan: Any = None,
         cors: CORS | None = None,
+        security: Security | None = None,
         compression: Compression | None = None,
         health: Health | None = None,
         metrics: Metrics | None = None,
@@ -113,6 +115,11 @@ class App:
 
         `cors` lets pages on other origins call the app from a browser. Applied
         in Rust, to every response including the ones no handler produced.
+
+        `security` names the hosts the app answers for, can send plain HTTP to
+        HTTPS, and adds security headers such as `Strict-Transport-Security`
+        and `X-Content-Type-Options` to every response. Applied in Rust, like
+        CORS. Off unless set. See `Security`.
 
         `compression` compresses replies for clients that accept it, with
         brotli or gzip. Off unless set: a proxy in front often does this
@@ -200,6 +207,9 @@ class App:
         if cors is not None and not isinstance(cors, CORS):
             raise TypeError(f"cors must be a CORS(...), got {type(cors).__name__}")
         self.cors = cors
+        if security is not None and not isinstance(security, Security):
+            raise TypeError(f"security must be a Security(...), got {type(security).__name__}")
+        self.security = security
         if compression is not None and not isinstance(compression, Compression):
             raise TypeError(
                 f"compression must be a Compression(...), got {type(compression).__name__}"
@@ -1184,6 +1194,7 @@ class App:
              for r in self.routes],
             tracing is not None,
             admin,
+            None if self.security is None else self.security.as_spec(),
         )
         return ServerHandle(core, lifecycle)
 

@@ -36,6 +36,7 @@ use crate::origin::{OriginsTuple, SocketOrigins};
 use crate::queue::{ConnectionLoad, Pending};
 use crate::responder::{Body, Reply};
 use crate::router::{RouteError, RouteTuple, Router, SpecTuple};
+use crate::security::{Security, SecurityTuple};
 use crate::tls::TlsTuple;
 use crate::websocket;
 use crate::worker::Worker;
@@ -73,6 +74,11 @@ struct State {
     /// Probes and metrics are served on their own listener, and not on this
     /// one (I-125).
     admin: bool,
+    /// Allowed hosts, the HTTPS redirect and security headers; None when the
+    /// app asked for none, which costs one branch.
+    security: Option<Arc<Security>>,
+    /// Whether this listener terminates TLS itself.
+    tls: bool,
 }
 
 #[pyclass(name = "Server", module = "oxbrook._core")]
@@ -112,6 +118,7 @@ pub struct Server {
     telemetry: bool,
     /// Host and port of the admin listener, for probes and metrics alone.
     admin: Option<(String, u16)>,
+    security: Option<SecurityTuple>,
 }
 
 /// A route's own limit, whether it is exempt from the app's (the readiness
@@ -167,6 +174,7 @@ impl Server {
         route_limits: Vec<(Option<PyRef<'_, Limiter>>, bool, bool)>,
         telemetry: bool,
         admin: Option<(String, u16)>,
+        security: Option<SecurityTuple>,
     ) -> Self {
         // The budgets themselves, taken here, on a thread attached to the
         // interpreter: a tokio thread never touches the Python object.
@@ -206,6 +214,7 @@ impl Server {
             route_limits,
             telemetry,
             admin,
+            security,
         }
     }
 
@@ -292,6 +301,13 @@ impl Server {
             .cors
             .clone()
             .map(Cors::build)
+            .transpose()
+            .map_err(PyValueError::new_err)?
+            .map(Arc::new);
+        let security = self
+            .security
+            .clone()
+            .map(Security::build)
             .transpose()
             .map_err(PyValueError::new_err)?
             .map(Arc::new);
@@ -410,6 +426,8 @@ impl Server {
             socket_origins: SocketOrigins::build(self.socket_origins.clone()),
             mounts,
             admin: self.admin.is_some(),
+            security,
+            tls: tls.is_some(),
         });
 
         let addr: SocketAddr = format!("{}:{}", self.host, self.port)
@@ -1514,7 +1532,8 @@ async fn upgrade_websocket(
     })
 }
 
-/// CORS around routing. Without a CORS policy this is a single branch.
+/// Probes, then the host check and the HTTPS redirect, then routing. Without
+/// a security policy that part is a single branch.
 async fn serve_request(
     req: hyper::Request<Incoming>,
     state: Arc<State>,
@@ -1534,8 +1553,40 @@ async fn serve_request(
             return Ok(refuse(req, answer).await);
         }
     } else if let Some(answer) = describe(&req, &state) {
+        // Probes before the host check: an orchestrator calls a pod by its
+        // address, which is never in the app's list of hosts.
         return Ok(answer);
     }
+    let Some(security) = state.security.clone() else {
+        return routed(req, state, connection, peer).await;
+    };
+    let secure = state.tls || state.proxies.forwarded_https(peer, req.headers());
+    if !security.host_allowed(&req) {
+        let mut answer = crate::problem::response(StatusCode::BAD_REQUEST, Some("unknown host"));
+        security.decorate(secure, answer.headers_mut());
+        if let Some(metrics) = &state.metrics {
+            metrics.record(None, answer.status(), Duration::ZERO, None);
+        }
+        return Ok(refuse(req, answer).await);
+    }
+    if let Some(mut answer) = security.redirect(&req, secure) {
+        security.decorate(secure, answer.headers_mut());
+        return Ok(refuse(req, answer).await);
+    }
+    let mut response = routed(req, state, connection, peer).await?;
+    if response.status() != StatusCode::SWITCHING_PROTOCOLS {
+        security.decorate(secure, response.headers_mut());
+    }
+    Ok(response)
+}
+
+/// Metrics and CORS around routing, once the request is one to serve.
+async fn routed(
+    req: hyper::Request<Incoming>,
+    state: Arc<State>,
+    connection: Option<ConnectionLoad>,
+    peer: IpAddr,
+) -> Result<Response<Out>, Infallible> {
     let Some(metrics) = state.metrics.clone() else {
         return cors_and_handle(req, state, connection, peer, &mut None).await;
     };

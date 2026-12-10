@@ -23,6 +23,7 @@ mod queue;
 mod request;
 mod responder;
 mod router;
+mod security;
 mod server;
 mod tls;
 mod wake;

@@ -27,6 +27,7 @@ from ._redis import Consumer, Message, RedisBackend
 from ._response import File, Response, StreamingResponse
 from ._routers import Router
 from ._schema import RequestValidationError
+from ._security import Security
 from ._sessions import Session, Sessions
 from ._settings import Settings, SettingsError
 from ._sse import SSE, Event
@@ -72,6 +73,7 @@ __all__ = [
     "RequestValidationError",
     "Response",
     "Router",
+    "Security",
     "Session",
     "Sessions",
     "Settings",

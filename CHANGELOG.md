@@ -30,6 +30,14 @@ release does not; changes that break existing code are listed under
 - **Fixed: a `HEAD` on a streamed route no longer says `Content-Length: 0`.**
   The length of a stream is not known, so it is left out, and a length the
   handler set itself is kept.
+- **Added: `Security`.** `App(security=Security(allowed_hosts=[...]))`
+  answers `400` to a request for any other host, before routing, and adds
+  `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`,
+  `Cross-Origin-Opener-Policy` and, over HTTPS, `Strict-Transport-Security`
+  to every response, including the ones the server answers itself.
+  `https_redirect=True` sends plain HTTP to HTTPS with a `308`, believing
+  `X-Forwarded-Proto` only from `trusted_proxies`. A header a route sets
+  itself is kept. Off unless set.
 - **Middleware is about forty times faster with several worker loops.** Any
   middleware, the app's or a router's, used to rebuild its chain on every
   request, and part of that work pauses every thread on free-threaded Python.

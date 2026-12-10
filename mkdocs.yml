@@ -123,6 +123,7 @@ nav:
       - guide/logging.md
       - guide/errors.md
       - guide/cors.md
+      - guide/security.md
       - guide/compression.md
       - guide/health.md
       - guide/metrics.md

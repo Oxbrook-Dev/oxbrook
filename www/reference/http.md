@@ -1,5 +1,5 @@
 ---
-description: API reference for Request, Response, Reply, forms and uploads, BodyStream and Part, CORS and Compression.
+description: API reference for Request, Response, Reply, forms and uploads, BodyStream and Part, CORS, Security and Compression.
 ---
 
 # Requests and responses
@@ -33,5 +33,7 @@ description: API reference for Request, Response, Reply, forms and uploads, Body
 ::: oxbrook.Part
 
 ::: oxbrook.CORS
+
+::: oxbrook.Security
 
 ::: oxbrook.Compression

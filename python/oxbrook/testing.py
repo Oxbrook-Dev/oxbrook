@@ -48,6 +48,10 @@ def free_port() -> int:
 class TestClient:
     """Runs an app for the duration of a `with` block."""
 
+    # Named Test* and imported into test modules, so pytest would try to
+    # collect it as a test class and warn on every run that it cannot.
+    __test__ = False
+
     def __init__(
         self,
         app: Any,

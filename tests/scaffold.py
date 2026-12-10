@@ -107,6 +107,10 @@ def makes_a_project_that_passes_its_own_tests() -> None:
                                cwd=project, capture_output=True, text=True, timeout=180)
         check(tests.returncode == 0 and "6 passed" in tests.stdout,
               f"the new project's own tests failed:\n{tests.stdout[-2000:]}{tests.stderr[-2000:]}")
+        # A fresh project's first run should be clean: pytest once warned that
+        # it could not collect TestClient, which a test module imports.
+        check("warning" not in tests.stdout,
+              f"the new project's tests warn:\n{tests.stdout[-2000:]}")
 
         # Settings used to be one module-level instance imported by name, so
         # a test could not give the app others: frozen, and copied into every

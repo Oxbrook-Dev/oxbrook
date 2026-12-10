@@ -30,6 +30,12 @@ release does not; changes that break existing code are listed under
 - **Fixed: a `HEAD` on a streamed route no longer says `Content-Length: 0`.**
   The length of a stream is not known, so it is left out, and a length the
   handler set itself is kept.
+- **Fixed: pytest no longer warns about `TestClient`.** Importing it into a
+  test module made pytest try to collect it as a test class.
+- **The project lives at `github.com/Oxbrook-Dev/oxbrook`**, and the
+  documentation at <https://oxbrook-dev.github.io/oxbrook/>. Old repository
+  links redirect; the old documentation address does not. A template
+  repository, `Oxbrook-Dev/oxbrook-template`, holds what `oxbrook new` writes.
 
 ## 0.5.0 — 2026-12-07
 

@@ -91,6 +91,23 @@ CASES = [
     ("/typed?ident=f47ac10b-58cc-4372-a567-0e02b2c3d479&day=2026-02-30", 422, None),
     ("/typed?ident=f47ac10b-58cc-4372-a567-0e02b2c3d479&day=2026-09-06"
      "&at=2026-09-06T14:30:00Z", 200, {"at": "2026-09-06T14:30:00+00:00"}),
+    # Found by fuzzing (I-179). Rust parsed year 0 and offsets up to 25:59,
+    # which Python's constructors refuse: each answered 500 and kept its
+    # concurrency slot for good, so a handful of requests stopped the server.
+    ("/typed?ident=f47ac10b-58cc-4372-a567-0e02b2c3d479&day=0000-01-01", 422, None),
+    ("/typed?ident=f47ac10b-58cc-4372-a567-0e02b2c3d479&day=2026-09-06"
+     "&at=0000-12-31T23:00:00-05:00", 422, None),
+    ("/typed?ident=f47ac10b-58cc-4372-a567-0e02b2c3d479&day=2026-09-06"
+     "&at=2026-09-06T14:30:00%2B24:00", 422, None),
+    ("/typed?ident=f47ac10b-58cc-4372-a567-0e02b2c3d479&day=2026-09-06"
+     "&at=2026-09-06T14:30:00%2B23:59", 200, {"at": "2026-09-06T14:30:00+23:59"}),
+    ("/typed?ident=f47ac10b-58cc-4372-a567-0e02b2c3d479&day=9999-12-31", 200,
+     {"day": "9999-12-31"}),
+    # The fraction was dropped on the way to Python, so .5 became .0.
+    ("/typed?ident=f47ac10b-58cc-4372-a567-0e02b2c3d479&day=2026-09-06"
+     "&at=2026-09-06T14:30:00.5Z", 200, {"at": "2026-09-06T14:30:00.500000+00:00"}),
+    ("/typed?ident=f47ac10b-58cc-4372-a567-0e02b2c3d479&day=2026-09-06"
+     "&at=2026-09-06T14:30:00.123456789", 200, {"at": "2026-09-06T14:30:00.123456"}),
     # Repeated keys become a list rather than the first value winning.
     ("/many?tag=a&tag=b&n=1&n=2", 200, {"tag": ["a", "b"], "n": [1, 2]}),
     ("/many?tag=solo", 200, {"tag": ["solo"], "n": []}),
@@ -528,9 +545,54 @@ def _register(fn, path: str = "/x", **declared) -> None:
     App().get(path)(handler)
 
 
+def conversion_failure_checks() -> list[str]:
+    """A parameter Python refuses to build costs one 500, not the slot.
+
+    Building a handler's arguments raised after the request had claimed its
+    slot, and the drain returned early, so the slot was never released and
+    the rest of the batch waited for the next wake. Demonstrated with year 0
+    (above) against max_concurrency=2: two requests, and every later one was
+    a 503. Simulated here with a constructor that always refuses, so it holds
+    for whatever input next gets past Rust and not Python.
+    """
+    from oxbrook import _runtime
+    from oxbrook.testing import TestClient
+
+    failures: list[str] = []
+    leak = App(openapi_url=None, docs_url=None, mcp_url=None)
+
+    @leak.get("/day")
+    async def day(_: Request, d: datetime.date):
+        return {"d": d.isoformat()}
+
+    @leak.get("/ok")
+    async def ok(_: Request):
+        return {}
+
+    def refuse(text):
+        raise ValueError(f"refused {text}")
+
+    real, _runtime.make_date = _runtime.make_date, refuse
+    try:
+        with TestClient(leak, workers=1, max_concurrency=2) as c:
+            codes = [c.get("/day", params={"d": "2026-01-01"}).status_code for _ in range(5)]
+            after = [c.get("/ok").status_code for _ in range(3)]
+            body = c.get("/day", params={"d": "2026-01-01"}).text
+    finally:
+        _runtime.make_date = real
+    if codes != [500] * 5:
+        failures.append(f"a parameter Python refused answered {codes}, not 500 each time")
+    if after != [200] * 3:
+        failures.append(f"after refused parameters, a plain route answered {after}: slots leaked")
+    if "refused" in body:
+        failures.append("the constructor's exception text reached the client")
+    print(f"conversion failures: {'PASS' if not failures else 'FAIL'}")
+    return failures
+
+
 def main() -> None:
     failures = (registration_checks() + choices_checks() + constraints_checks()
-                + headers_and_cookies_checks())
+                + headers_and_cookies_checks() + conversion_failure_checks())
     print(f"registration and choices checks: {'PASS' if not failures else 'FAIL'}")
 
     threading.Thread(target=lambda: app.run(port=PORT), daemon=True).start()

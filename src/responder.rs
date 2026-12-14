@@ -136,6 +136,15 @@ impl Drop for Responder {
 }
 
 impl Responder {
+    /// Release the slot of a request whose handler never started. The reply
+    /// channel goes with the responder, which answers the client 500.
+    pub(crate) fn abandon(&self) {
+        if let Ok(mut tx) = self.tx.lock() {
+            tx.take();
+        }
+        self.release_once();
+    }
+
     fn release_once(&self) {
         if !self.released.swap(true, Ordering::SeqCst) {
             self.queue.release();

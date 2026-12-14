@@ -25,6 +25,11 @@ integers ([below](#allowed-values)).
 
 Booleans accept `true`/`false`, `1`/`0`, `yes`/`no` and `on`/`off`, in any case.
 
+Dates and datetimes are ISO 8601 and checked against the calendar, in years 1
+to 9999, the range Python's `datetime` holds. A datetime keeps its fraction of
+a second to the microsecond, and its offset, which must be under 24 hours;
+one without an offset arrives naive.
+
 ```python
 @app.get("/reports")
 async def reports(_: Request, since: datetime.date, verbose: bool = False):

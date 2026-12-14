@@ -7,12 +7,22 @@ release does not; changes that break existing code are listed under
 
 ## Unreleased
 
+- **Fixed (security): a date or datetime parameter could take the server
+  down.** A `date` or `datetime` path, query, header or cookie parameter
+  accepted year 0, and a `datetime` accepted offsets of 24 hours or more,
+  which Python cannot hold. Such a request answered `500` and kept its
+  concurrency slot for good, so as many requests as the server had slots made
+  it answer `503` to everything until restarted. Those values are now a `422`,
+  and a request whose arguments cannot be built is answered `500` and gives
+  its slot back, whatever the cause. Affects every earlier release.
+- **Fixed: a `datetime` parameter keeps its fraction of a second.**
+  `2026-09-06T14:30:00.5Z` arrived in the handler as `14:30:00`; it now
+  arrives as `14:30:00.500000`, to the microsecond, as Python holds it.
 - **Added: `app.dependency_overrides`.** `app.dependency_overrides[get_db] =
   fake_db` makes every `Depends(get_db)` on the app call `fake_db` instead,
   in handlers and in other dependencies, over HTTP and MCP alike, from the
   next request. It is how a test swaps a database or a client without
   rebuilding the app. See the testing guide.
-
 - **Added: `app.mount(prefix, asgi_app)`, and `Router.mount`.** A Django,
   Starlette, FastAPI or any ASGI 3 application is served under a prefix, so a service can move to
   Oxbrook a route at a time with the old application answering the rest; at

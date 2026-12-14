@@ -46,6 +46,137 @@ struct Drainer {
 }
 
 impl Drainer {
+    /// Hand one queued request to its handler.
+    ///
+    /// Nothing that can fail runs between claiming the slot and building the
+    /// `Responder` that releases it. A failure before then answers 500 by
+    /// dropping the reply channel and gives back the connection's count, as
+    /// an abandoned request does; one after it is the responder's to release.
+    /// Converting a parameter once failed after the claim, so a date Rust
+    /// accepted and Python refused cost a slot per request, for good.
+    fn start(
+        &self,
+        py: Python<'_>,
+        item: crate::queue::Pending,
+        run_handler: &Bound<'_, PyAny>,
+        create_task: &Bound<'_, PyAny>,
+    ) -> PyResult<()> {
+        let refuse = |connection: &Option<crate::queue::ConnectionLoad>| {
+            if let Some(load) = connection {
+                load.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+            }
+        };
+        let handler = match (item.gate, self.gates[item.route].as_ref()) {
+            (true, Some(gate)) => gate.bind(py),
+            _ => self.routes[item.route].bind(py),
+        };
+        let spec = self.router.spec(item.route);
+
+        // Handlers with no path parameters skip the dict entirely, so the
+        // hello-world path costs exactly what it did before routing existed.
+        let params = if spec.params.is_empty() {
+            None
+        } else {
+            let built = (|| {
+                let dict = PyDict::new(py);
+                for (param, value) in spec.params.iter().zip(item.params) {
+                    match value {
+                        // Left out on purpose: the handler's own default applies.
+                        ParamValue::Omit => {}
+                        other => dict.set_item(&param.name, self.to_python(py, other)?)?,
+                    }
+                }
+                Ok::<_, PyErr>(dict)
+            })();
+            match built {
+                Ok(dict) => Some(dict),
+                Err(err) => {
+                    refuse(&item.connection);
+                    return Err(err);
+                }
+            }
+        };
+
+        let kept = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let request = Py::new(
+            py,
+            Request {
+                method: item.method,
+                path: item.path,
+                query: item.query,
+                body: item.body,
+                headers: item.headers,
+                context: Some(self.context.clone_ref(py)),
+                stream: item.body_stream,
+                locals: pyo3::sync::PyOnceLock::new(),
+                deferred: item.deferred,
+                filled: std::sync::OnceLock::new(),
+                handoff: item.handoff,
+                client: item.client,
+                after: pyo3::sync::PyOnceLock::new(),
+                kept: Some(kept.clone()),
+                waited: item.queued_at.map(|at| at.elapsed()),
+                version: item.version,
+            },
+        );
+        let request = match request {
+            Ok(request) => request,
+            Err(err) => {
+                refuse(&item.connection);
+                return Err(err);
+            }
+        };
+        // Claimed here, with the responder built at once: from now on its
+        // `finish`, or its `Drop` as the backstop, releases the slot.
+        self.queue.claim();
+        let responder = Py::new(
+            py,
+            Responder::new(
+                item.reply,
+                self.queue.clone(),
+                self.runtime.clone(),
+                item.connection,
+                item.cancel.clone(),
+                kept,
+            ),
+        )?;
+        let started = (|| {
+            let coro = match item.websocket {
+                Some(shared) => {
+                    let socket = Py::new(py, WebSocket::new(shared))?;
+                    self.run_websocket.bind(py).call1((
+                        handler,
+                        request,
+                        responder.clone_ref(py),
+                        socket,
+                        params,
+                    ))?
+                }
+                None => run_handler.call1((
+                    handler,
+                    request,
+                    responder.clone_ref(py),
+                    params,
+                    self.debug,
+                ))?,
+            };
+            create_task.call1((coro,))
+        })();
+        let task = match started {
+            Ok(task) => task,
+            Err(err) => {
+                // Nothing will run to finish it, so finish it here rather
+                // than wait for the last reference to go.
+                responder.get().abandon();
+                return Err(err);
+            }
+        };
+        if let Some(cell) = item.cancel {
+            cell.attach(py, task.unbind())?;
+        }
+        Ok(())
+    }
+
     /// Turn a coerced parameter into a Python object.
     ///
     /// The constructors are looked up once, at worker start, rather than per
@@ -109,74 +240,11 @@ impl Drainer {
                 }
                 continue;
             }
-            self.queue.claim();
-            let handler = match (item.gate, self.gates[item.route].as_ref()) {
-                (true, Some(gate)) => gate.bind(py),
-                _ => self.routes[item.route].bind(py),
-            };
-            let spec = self.router.spec(item.route);
-
-            // Handlers with no path parameters skip the dict entirely, so the
-            // hello-world path costs exactly what it did before routing existed.
-            let params = if spec.params.is_empty() {
-                None
-            } else {
-                let dict = PyDict::new(py);
-                for (param, value) in spec.params.iter().zip(item.params) {
-                    match value {
-                        // Left out on purpose: the handler's own default applies.
-                        ParamValue::Omit => {}
-                        other => dict.set_item(&param.name, self.to_python(py, other)?)?,
-                    }
-                }
-                Some(dict)
-            };
-
-            let kept = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-            let request = Py::new(
-                py,
-                Request {
-                    method: item.method,
-                    path: item.path,
-                    query: item.query,
-                    body: item.body,
-                    headers: item.headers,
-                    context: Some(self.context.clone_ref(py)),
-                    stream: item.body_stream,
-                    locals: pyo3::sync::PyOnceLock::new(),
-                    deferred: item.deferred,
-                    filled: std::sync::OnceLock::new(),
-                    handoff: item.handoff,
-                    client: item.client,
-                    after: pyo3::sync::PyOnceLock::new(),
-                    kept: Some(kept.clone()),
-                    waited: item.queued_at.map(|at| at.elapsed()),
-                    version: item.version,
-                },
-            )?;
-            let responder = Py::new(
-                py,
-                Responder::new(
-                    item.reply,
-                    self.queue.clone(),
-                    self.runtime.clone(),
-                    item.connection,
-                    item.cancel.clone(),
-                    kept,
-                ),
-            )?;
-            let coro = match item.websocket {
-                Some(shared) => {
-                    let socket = Py::new(py, WebSocket::new(shared))?;
-                    self.run_websocket
-                        .bind(py)
-                        .call1((handler, request, responder, socket, params))?
-                }
-                None => run_handler.call1((handler, request, responder, params, self.debug))?,
-            };
-            let task = create_task.call1((coro,))?;
-            if let Some(cell) = item.cancel {
-                cell.attach(py, task.unbind())?;
+            // One request failing to start must not abandon the rest of the
+            // batch: returning the error from here left them queued until the
+            // next wake, and leaked the slot already claimed for this one.
+            if let Err(err) = self.start(py, item, run_handler, create_task) {
+                err.write_unraisable(py, None);
             }
         }
 

@@ -27,6 +27,52 @@ const ISO_NAIVE: &[time::format_description::BorrowedFormatItem<'_>] =
 const ISO_OFFSET: &[time::format_description::BorrowedFormatItem<'_>] = format_description!(
     "[year]-[month]-[day]T[hour]:[minute]:[second][offset_hour sign:mandatory]:[offset_minute]"
 );
+/// The same with microseconds, Python's precision: written only when there
+/// are some, so a whole second reads as it always has.
+const ISO_NAIVE_MICROS: &[time::format_description::BorrowedFormatItem<'_>] =
+    format_description!("[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:6]");
+const ISO_OFFSET_MICROS: &[time::format_description::BorrowedFormatItem<'_>] = format_description!(
+    "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:6][offset_hour sign:mandatory]:[offset_minute]"
+);
+
+/// Years `datetime.date` can hold. The `time` crate parses year 0, which
+/// Python refuses.
+fn python_year(year: i32) -> bool {
+    (1..=9999).contains(&year)
+}
+
+/// A datetime in a form `datetime.fromisoformat` accepts and that means the
+/// same instant, or None if Python cannot hold it: a year outside 1-9999, or
+/// an offset of 24 hours or more, which `time` allows up to 25:59.
+fn canonical_datetime(raw: &str) -> Option<String> {
+    let (date, time, offset) = match time::OffsetDateTime::parse(raw, &ISO) {
+        Ok(at) => (at.date(), at.time(), Some(at.offset())),
+        // Only when there is no offset at all; one Python cannot hold is
+        // refused above, never read as naive.
+        Err(_) => {
+            let at = time::PrimitiveDateTime::parse(raw, &ISO).ok()?;
+            (at.date(), at.time(), None)
+        }
+    };
+    if !python_year(date.year()) || offset.is_some_and(|o| o.whole_hours().abs() >= 24) {
+        return None;
+    }
+    let micros = time.microsecond() != 0;
+    let naive = time::PrimitiveDateTime::new(date, time);
+    match offset {
+        Some(offset) => naive
+            .assume_offset(offset)
+            .format(if micros {
+                ISO_OFFSET_MICROS
+            } else {
+                ISO_OFFSET
+            })
+            .ok(),
+        None => naive
+            .format(if micros { ISO_NAIVE_MICROS } else { ISO_NAIVE })
+            .ok(),
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ParamKind {
@@ -830,20 +876,15 @@ fn coerce_kind(raw: &str, param: &ParamSpec) -> Result<ParamValue, ParamError> {
             .map(|parsed| ParamValue::Uuid(parsed.hyphenated().to_string()))
             .map_err(|_| bad()),
         // Parsed properly rather than shape-checked, so 2026-02-30 is rejected
-        // here instead of raising inside a handler.
+        // here instead of raising inside a handler, and so is a year Python
+        // cannot hold: accepted here, year 0 raised building the argument.
         ParamKind::Date => time::Date::parse(raw, &ISO)
             .ok()
+            .filter(|date| python_year(date.year()))
             .and_then(|date| date.format(&ISO_DATE).ok())
             .map(ParamValue::Date)
             .ok_or_else(bad),
-        ParamKind::DateTime => time::OffsetDateTime::parse(raw, &ISO)
-            .ok()
-            .and_then(|at| at.format(&ISO_OFFSET).ok())
-            .or_else(|| {
-                time::PrimitiveDateTime::parse(raw, &ISO)
-                    .ok()
-                    .and_then(|at| at.format(&ISO_NAIVE).ok())
-            })
+        ParamKind::DateTime => canonical_datetime(raw)
             .map(ParamValue::DateTime)
             .ok_or_else(bad),
     }

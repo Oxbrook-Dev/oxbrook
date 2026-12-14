@@ -379,6 +379,7 @@ def tool_arguments_are_coerced() -> None:
         for arguments in ({"item_id": "abc"}, {"item_id": 1, "loud": "x"},
                           {"item_id": 1.5}, {"item_id": None}, {"item_id": [1]},
                           {"item_id": 1, "day": "2026-02-30"}, {"item_id": 1, "ident": "no"},
+                          {"item_id": 1, "day": "0000-01-01"},
                           {"item_id": 1, "tags": "1"}, {"item_id": 1, "tags": ["x"]},
                           {"item_id": True}):
             try:

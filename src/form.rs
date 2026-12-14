@@ -138,10 +138,13 @@ fn run_ready<T>(future: impl Future<Output = Result<T, FormError>>) -> Result<T,
 
 /// Chunks handed over from Python, waiting for multer to read them.
 #[derive(Default)]
-struct Feed {
+pub(crate) struct Feed {
     chunks: VecDeque<Bytes>,
     done: bool,
 }
+
+/// The feed a reader and its Python side share.
+pub(crate) type SharedFeed = Arc<Mutex<Feed>>;
 
 /// What multer reads from: whatever Python has fed so far. With nothing
 /// queued it is `Pending` and registers no waker, because the only thing that
@@ -161,7 +164,7 @@ impl Stream for FeedStream {
     }
 }
 
-struct Reading {
+pub(crate) struct Reading {
     multipart: multer::Multipart<'static>,
     /// The part being read. Dropped before asking for the next one, which
     /// multer requires, and which makes it skip what was left unread.
@@ -198,6 +201,92 @@ fn http_error(py: Python<'_>, status: u16, detail: String) -> PyErr {
     }
 }
 
+/// Hand over the next chunk of the body.
+pub(crate) fn feed(feed: &Mutex<Feed>, chunk: &[u8]) {
+    let chunk = Bytes::copy_from_slice(chunk);
+    let mut feed = feed.lock().unwrap_or_else(|e| e.into_inner());
+    feed.chunks.push_back(chunk);
+}
+
+/// The body has no more chunks.
+pub(crate) fn finish(feed: &Mutex<Feed>) {
+    feed.lock().unwrap_or_else(|e| e.into_inner()).done = true;
+}
+
+/// The parsing half of `PartReader`, without Python, so the fuzz targets can
+/// drive the same code a handler does.
+impl Reading {
+    /// A reader for a body of `content_type`, or the status and detail to
+    /// refuse it with.
+    pub(crate) fn open(
+        content_type: Option<&str>,
+        max_parts: usize,
+    ) -> Result<(Self, SharedFeed), (u16, String)> {
+        let essence = content_type
+            .and_then(|c| c.split(';').next())
+            .map(|e| e.trim().to_ascii_lowercase());
+        if essence.as_deref() != Some("multipart/form-data") {
+            return Err((415, "expected a multipart/form-data body".into()));
+        }
+        let boundary = multer::parse_boundary(content_type.unwrap_or_default())
+            .map_err(|e| (400, format!("malformed form body: {e}")))?;
+        let feed = Arc::new(Mutex::new(Feed::default()));
+        let reading = Reading {
+            multipart: multer::Multipart::new(FeedStream(feed.clone()), boundary),
+            field: None,
+            parts: 0,
+            max_parts,
+        };
+        Ok((reading, feed))
+    }
+
+    /// The next part, skipping whatever of the current one was not read.
+    pub(crate) fn next_part(&mut self) -> Next {
+        self.field = None;
+        let mut context = Context::from_waker(Waker::noop());
+        match self.multipart.poll_next_field(&mut context) {
+            Poll::Pending => Next::Pending,
+            Poll::Ready(Ok(None)) => Next::End,
+            Poll::Ready(Err(e)) => Next::Malformed(e.to_string()),
+            Poll::Ready(Ok(Some(field))) => {
+                if self.parts == self.max_parts {
+                    return Next::TooMany(self.max_parts);
+                }
+                self.parts += 1;
+                let Some(name) = field.name().map(str::to_owned) else {
+                    return Next::Malformed("a part has no name".into());
+                };
+                let next = Next::Part {
+                    name,
+                    filename: field.file_name().map(str::to_owned),
+                    content_type: field.content_type().map(|m| m.to_string()),
+                    headers: field
+                        .headers()
+                        .iter()
+                        .map(|(k, v)| {
+                            (
+                                k.as_str().to_owned(),
+                                String::from_utf8_lossy(v.as_bytes()).into_owned(),
+                            )
+                        })
+                        .collect(),
+                };
+                self.field = Some(field);
+                next
+            }
+        }
+    }
+
+    /// The current part's next chunk of data.
+    pub(crate) fn read(&mut self) -> Poll<Option<Result<Bytes, multer::Error>>> {
+        let Some(field) = self.field.as_mut() else {
+            return Poll::Ready(None);
+        };
+        let mut context = Context::from_waker(Waker::noop());
+        Pin::new(field).poll_next(&mut context)
+    }
+}
+
 impl PartReader {
     fn reading(&self) -> std::sync::MutexGuard<'_, Reading> {
         // One handler reads one body, so this is never contended; a poisoned
@@ -206,7 +295,7 @@ impl PartReader {
     }
 }
 
-enum Next {
+pub(crate) enum Next {
     Part {
         name: String,
         filename: Option<String>,
@@ -224,81 +313,28 @@ impl PartReader {
     #[new]
     #[pyo3(signature = (content_type, max_parts = 1000))]
     fn new(py: Python<'_>, content_type: Option<&str>, max_parts: usize) -> PyResult<Self> {
-        let essence = content_type
-            .and_then(|c| c.split(';').next())
-            .map(|e| e.trim().to_ascii_lowercase());
-        if essence.as_deref() != Some("multipart/form-data") {
-            return Err(http_error(
-                py,
-                415,
-                "expected a multipart/form-data body".into(),
-            ));
-        }
-        let boundary = multer::parse_boundary(content_type.unwrap_or_default())
-            .map_err(|e| http_error(py, 400, format!("malformed form body: {e}")))?;
-        let feed = Arc::new(Mutex::new(Feed::default()));
+        let (reading, feed) = Reading::open(content_type, max_parts)
+            .map_err(|(status, detail)| http_error(py, status, detail))?;
         Ok(PartReader {
-            reading: Mutex::new(Reading {
-                multipart: multer::Multipart::new(FeedStream(feed.clone()), boundary),
-                field: None,
-                parts: 0,
-                max_parts,
-            }),
+            reading: Mutex::new(reading),
             feed,
         })
     }
 
     /// Hand over the next chunk of the body.
     fn feed(&self, chunk: &[u8]) {
-        let chunk = Bytes::copy_from_slice(chunk);
-        let mut feed = self.feed.lock().unwrap_or_else(|e| e.into_inner());
-        feed.chunks.push_back(chunk);
+        feed(&self.feed, chunk);
     }
 
     /// The body has no more chunks.
     fn finish(&self) {
-        self.feed.lock().unwrap_or_else(|e| e.into_inner()).done = true;
+        finish(&self.feed);
     }
 
     /// The next part's (name, filename, content_type, headers), skipping
     /// whatever of the current part was not read.
     fn next_part<'py>(&self, py: Python<'py>) -> PyResult<(u8, Bound<'py, PyAny>)> {
-        let next = py.detach(|| {
-            let mut reading = self.reading();
-            reading.field = None;
-            let mut context = Context::from_waker(Waker::noop());
-            match reading.multipart.poll_next_field(&mut context) {
-                Poll::Pending => Next::Pending,
-                Poll::Ready(Ok(None)) => Next::End,
-                Poll::Ready(Err(e)) => Next::Malformed(e.to_string()),
-                Poll::Ready(Ok(Some(field))) => {
-                    if reading.parts == reading.max_parts {
-                        return Next::TooMany(reading.max_parts);
-                    }
-                    reading.parts += 1;
-                    let Some(name) = field.name().map(str::to_owned) else {
-                        return Next::Malformed("a part has no name".into());
-                    };
-                    let next = Next::Part {
-                        name,
-                        filename: field.file_name().map(str::to_owned),
-                        content_type: field.content_type().map(|m| m.to_string()),
-                        headers: field
-                            .headers()
-                            .iter()
-                            .map(|(k, v)| {
-                                (
-                                    k.as_str().to_owned(),
-                                    String::from_utf8_lossy(v.as_bytes()).into_owned(),
-                                )
-                            })
-                            .collect(),
-                    };
-                    reading.field = Some(field);
-                    next
-                }
-            }
-        });
+        let next = py.detach(|| self.reading().next_part());
         match next {
             Next::Part {
                 name,
@@ -328,14 +364,7 @@ impl PartReader {
 
     /// The current part's next chunk of data.
     fn read<'py>(&self, py: Python<'py>) -> PyResult<(u8, Bound<'py, PyAny>)> {
-        let polled = py.detach(|| {
-            let mut reading = self.reading();
-            let Some(field) = reading.field.as_mut() else {
-                return Poll::Ready(None);
-            };
-            let mut context = Context::from_waker(Waker::noop());
-            Pin::new(field).poll_next(&mut context)
-        });
+        let polled = py.detach(|| self.reading().read());
         match polled {
             Poll::Pending => Ok((PENDING, py.None().into_bound(py))),
             Poll::Ready(None) => Ok((END, py.None().into_bound(py))),

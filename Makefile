@@ -4,7 +4,7 @@ FT_PY  := 3.14.7+freethreaded
 # recorded before benchmarks ever left it. Anywhere else, uv fetches its own.
 GIL_PY := $(shell test -x /opt/homebrew/bin/python3.14 && echo /opt/homebrew/bin/python3.14 || echo 3.14)
 
-.PHONY: image-bench bench-guard bench-auth bench-imbalance bench-streams bench-protocols bench-container machine bench-collect venvs build build-ft build-gil docs docs-serve coverage coverage-run coverage-rust coverage-all build-cov rust-report lint run bench bench-gil bench-cpu bench-cpu-gil sweep sweep-gil bench-all verify verify-gil up down logs image stack stack-down clean
+.PHONY: image-bench bench-guard bench-auth bench-imbalance bench-streams bench-protocols bench-container machine bench-collect venvs build build-ft build-gil docs docs-serve coverage coverage-run coverage-rust coverage-all build-cov rust-report lint fuzz fuzz-build run bench bench-gil bench-cpu bench-cpu-gil sweep sweep-gil bench-all verify verify-gil up down logs image stack stack-down clean
 
 venvs:
 	uv venv --python $(FT_PY) .venv
@@ -191,6 +191,39 @@ rust-report:
 
 # What CI enforces, runnable before pushing. Rust formatting and lints, then
 # the Python linter. `ruff format` is deliberately not run: see pyproject.
+# Fuzzing the parsers that read hostile input (I-179): forms, streamed
+# multipart, parameter coercion, static paths, ranges. Needs a nightly
+# toolchain and cargo-fuzz (`rustup toolchain install nightly`,
+# `cargo install cargo-fuzz`). The crate links pyo3, so the targets link the
+# venv's libpython, and on macOS the crate's own cdylib, built alongside,
+# leaves Python's symbols to the loader as maturin's build does.
+# FUZZ_SECONDS per target; FUZZ_TARGETS to pick.
+FUZZ_SECONDS ?= 60
+FUZZ_TARGETS ?= form multipart_stream coerce static_path range
+FUZZ_PY := $(CURDIR)/.venv/bin/python
+FUZZ_LIBDIR = $(shell $(FUZZ_PY) -c "import sysconfig; print(sysconfig.get_config_var('LIBDIR'))")
+FUZZ_LIB = $(shell $(FUZZ_PY) -c "import sysconfig, re; print(re.sub(r'^lib|\.(dylib|so.*)$$', '', sysconfig.get_config_var('LDLIBRARY')))")
+FUZZ_ENV = PYO3_PYTHON=$(FUZZ_PY) \
+	RUSTFLAGS="-C link-arg=-undefined -C link-arg=dynamic_lookup -L $(FUZZ_LIBDIR) -l $(FUZZ_LIB) -C link-arg=-Wl,-rpath,$(FUZZ_LIBDIR)"
+
+fuzz-build:
+	cd fuzz && $(FUZZ_ENV) cargo +nightly fuzz build
+
+fuzz: fuzz-build
+	@for t in $(FUZZ_TARGETS); do \
+		mkdir -p fuzz/corpus/$$t; \
+		echo "== $$t, $(FUZZ_SECONDS)s"; \
+		mkdir -p fuzz/artifacts; \
+		if (cd fuzz && $(FUZZ_ENV) cargo +nightly fuzz run $$t corpus/$$t seeds/$$t -- \
+			-max_total_time=$(FUZZ_SECONDS) > artifacts/$$t.log 2>&1); then \
+			grep -E "^Done" fuzz/artifacts/$$t.log; \
+		else \
+			grep -E -A12 "panicked|^SUMMARY|^==.*ERROR" fuzz/artifacts/$$t.log | head -40; \
+			echo "$$t failed: the input is in fuzz/artifacts/$$t, the log in fuzz/artifacts/$$t.log"; \
+			exit 1; \
+		fi; \
+	done
+
 lint:
 	cargo fmt --check
 	cargo clippy --all-targets -- -D warnings

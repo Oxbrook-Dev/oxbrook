@@ -140,7 +140,7 @@ fn windows_hazard(segment: &str) -> bool {
 /// The requested path as segments under the mount, or None if it must be
 /// refused. Percent-decoding happens here, before inspection, so `%2e%2e` is
 /// seen as the `..` it is and `%2f` as the separator it is.
-fn segments(raw: &str, dotfiles: bool) -> Option<Vec<String>> {
+pub(crate) fn segments(raw: &str, dotfiles: bool) -> Option<Vec<String>> {
     let decoded = percent_encoding::percent_decode_str(raw)
         .decode_utf8()
         .ok()?
@@ -173,7 +173,7 @@ fn etag_for(len: u64, modified: SystemTime) -> String {
 }
 
 /// `If-None-Match` compares weakly: a tag matches with or without `W/`.
-fn matches_etag(header: &str, etag: &str) -> bool {
+pub(crate) fn matches_etag(header: &str, etag: &str) -> bool {
     let bare = etag.trim_start_matches("W/");
     header
         .split(',')
@@ -184,7 +184,7 @@ fn matches_etag(header: &str, etag: &str) -> bool {
 /// `bytes=a-b`, `bytes=a-` or `bytes=-n` against a length. `Ok(None)` means
 /// serve the whole file — no range, or several, which a server may ignore.
 /// `Err(())` means the range cannot be satisfied.
-fn parse_range(header: &str, len: u64) -> Result<Option<(u64, u64)>, ()> {
+pub(crate) fn parse_range(header: &str, len: u64) -> Result<Option<(u64, u64)>, ()> {
     let Some(spec) = header.trim().strip_prefix("bytes=") else {
         return Ok(None);
     };

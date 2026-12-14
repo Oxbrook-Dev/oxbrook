@@ -1,0 +1,58 @@
+# Fuzz targets for the parsers that read hostile input (I-179). Run with
+# `make fuzz`, which needs a nightly toolchain and cargo-fuzz. Not part of the
+# wheel: its own workspace, outside the sdist's include list.
+[package]
+name = "oxbrook-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+oxbrook-core = { path = ".." }
+
+# Kept out of the parent crate's build: it is a cdylib for maturin, and this
+# is its own workspace.
+[workspace]
+members = ["."]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "form"
+path = "fuzz_targets/form.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "multipart_stream"
+path = "fuzz_targets/multipart_stream.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "coerce"
+path = "fuzz_targets/coerce.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "static_path"
+path = "fuzz_targets/static_path.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "range"
+path = "fuzz_targets/range.rs"
+test = false
+doc = false
+bench = false

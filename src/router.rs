@@ -842,6 +842,28 @@ pub fn pattern_error(pattern: &str) -> Option<String> {
     regex::Regex::new(pattern).err().map(|e| e.to_string())
 }
 
+/// `coerce` as a path parameter of `kind` with no bounds or choices, for the
+/// fuzz targets: the value, or None where a client would get a 422.
+#[cfg(fuzzing)]
+pub(crate) fn fuzz_coerce(kind: ParamKind, raw: &str) -> Option<ParamValue> {
+    let spec = ParamSpec {
+        name: String::new(),
+        key: String::new(),
+        kind,
+        source: Source::Path,
+        presence: Presence::Required,
+        repeated: false,
+        choices: None,
+        bounds: None,
+    };
+    coerce(raw, &spec).ok()
+}
+
+#[cfg(fuzzing)]
+pub(crate) fn fuzz_decode_path(raw: &str) -> Cow<'_, str> {
+    decode_path(raw)
+}
+
 fn coerce_kind(raw: &str, param: &ParamSpec) -> Result<ParamValue, ParamError> {
     let bad = || ParamError {
         source: param.source.label(),

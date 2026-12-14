@@ -117,6 +117,22 @@ release afterwards so a benchmark never measures the instrumented build.
 `coverage-all` leaves the instrumented build installed; `make build` restores
 release.
 
+The parsers that read what a client sends — form bodies, streamed multipart,
+parameter coercion, static paths and ranges — have fuzz targets in `fuzz/`:
+
+```bash
+rustup toolchain install nightly && cargo install cargo-fuzz   # once
+make fuzz                        # every target, 60 s each
+make fuzz FUZZ_SECONDS=600 FUZZ_TARGETS=coerce
+```
+
+Each target checks a property, not only for a panic: a coerced value must be
+one Python's constructors accept and must mean what the client sent, a static
+path must stay inside its mount, a streamed multipart body must parse as it
+does whole. The properties live in `src/fuzz.rs`, compiled only for fuzzing.
+A finding is a file in `fuzz/artifacts/`; fix it with a test case in the suite
+for that area, as for any defect. Run the targets after changing a parser.
+
 ```bash
 make up            # redis, postgres and keycloak
 make stack         # two nodes against one redis, for cross-process behaviour

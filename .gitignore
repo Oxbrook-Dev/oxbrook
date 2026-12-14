@@ -21,3 +21,9 @@ __pycache__/
 /CLAUDE.md
 /wheelhouse
 /eval/results
+# What a fuzzing run grows and finds; the hand-written seeds are tracked.
+/fuzz/target
+/fuzz/corpus
+/fuzz/artifacts
+/fuzz/coverage
+/fuzz/Cargo.lock

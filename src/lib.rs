@@ -14,6 +14,9 @@ mod compress;
 mod cors;
 mod files;
 mod form;
+// Property checks for the fuzz targets in fuzz/; cargo-fuzz sets the cfg.
+#[cfg(fuzzing)]
+pub mod fuzz;
 mod health;
 mod limit;
 mod metrics;

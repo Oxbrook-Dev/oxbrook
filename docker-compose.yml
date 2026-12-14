@@ -13,13 +13,21 @@
 # Ports are deliberately non-default (6399, 5499, 8199, 27099, 8299 and 9099,
 # not 6379, 5432, 8080, 27017, 8080 and 9000) so this never collides with
 # anything already running on the machine.
+#
+# It may be a shared machine: every container is labelled `dev=true` and
+# capped in memory, nothing restarts on its own, and every port is bound to
+# 127.0.0.1, so a remote Docker host is reached through an SSH tunnel rather
+# than exposed to its network. Nothing is bind-mounted from this checkout, so
+# `DOCKER_CONTEXT` can point at a remote host unchanged.
 
-name: oxbrook-dev
+name: dev-oxbrook
 
 services:
   redis:
     image: redis:8-alpine
     container_name: oxbrook-redis
+    labels: [dev=true]
+    mem_limit: 384m
     command: >
       redis-server
       --save ""
@@ -42,6 +50,9 @@ services:
   postgres:
     image: postgres:18-alpine
     container_name: oxbrook-postgres
+    labels: [dev=true]
+    # The data directory is tmpfs, which counts against this.
+    mem_limit: 512m
     environment:
       POSTGRES_USER: oxbrook
       POSTGRES_PASSWORD: oxbrook
@@ -68,8 +79,11 @@ services:
       - /var/lib/postgresql
 
   keycloak:
-    image: quay.io/keycloak/keycloak:26.7
+    build: ./tests/keycloak
+    image: oxbrook-keycloak
     container_name: oxbrook-keycloak
+    labels: [dev=true]
+    mem_limit: 1g
     # Development mode on an in-memory database, with the test realm imported
     # at every start: the OIDC suite rotates keys, and each run should begin
     # from the realm as the file describes it.
@@ -84,8 +98,6 @@ services:
       KC_DB: dev-mem
     ports:
       - "127.0.0.1:8199:8080"
-    volumes:
-      - ./tests/keycloak:/opt/keycloak/data/import:ro
     healthcheck:
       # The image has no curl; bash can speak enough HTTP to ask.
       test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /health/ready HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q UP <&3"]
@@ -97,6 +109,8 @@ services:
   mongo:
     image: mongo:8
     container_name: oxbrook-mongo
+    labels: [dev=true]
+    mem_limit: 768m
     # A replica set of one: multi-document transactions need a replica set,
     # and the transaction-per-request pattern is part of what is tested.
     # Clients connect with directConnection=true, since the member's name
@@ -120,6 +134,8 @@ services:
     build: ./tests/firebase
     image: oxbrook-firebase-emulators
     container_name: oxbrook-firebase
+    labels: [dev=true]
+    mem_limit: 1g
     ports:
       - "127.0.0.1:8299:8080"
       - "127.0.0.1:9099:9000"

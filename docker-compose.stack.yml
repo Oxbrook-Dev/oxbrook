@@ -12,6 +12,8 @@ services:
   node-a:
     image: oxbrook:dev
     container_name: oxbrook-node-a
+    labels: [dev=true]
+    mem_limit: 512m
     depends_on:
       redis:
         condition: service_healthy
@@ -31,6 +33,8 @@ services:
   node-b:
     image: oxbrook:dev
     container_name: oxbrook-node-b
+    labels: [dev=true]
+    mem_limit: 512m
     depends_on:
       redis:
         condition: service_healthy

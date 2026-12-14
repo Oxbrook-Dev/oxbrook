@@ -8,3 +8,12 @@ __pycache__/
 **/__pycache__/
 *.so
 dist/
+# Build output and run results: gigabytes that would otherwise be uploaded to
+# a remote Docker host with every build. Patterns are anchored at the root.
+target-cov/
+fuzz/target/
+fuzz/corpus/
+fuzz/artifacts/
+site/
+wheelhouse/
+eval/results/

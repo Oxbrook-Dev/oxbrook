@@ -37,6 +37,48 @@ free-threaded build, httpx's connection pool can race when one client is used
 from many threads, and a test would report the client's failure as the
 server's.
 
+## Replacing dependencies
+
+`app.dependency_overrides` maps a [dependency](dependencies.md) to a
+replacement. Every `Depends(...)` naming the original, on any route of that
+app and inside other dependencies, calls the replacement instead:
+
+```python
+async def fake_db():
+    async with fake_pool.acquire() as db:
+        yield db
+
+def test_create_user():
+    app.dependency_overrides[get_db] = fake_db
+    try:
+        with TestClient(app) as client:
+            assert client.post("/users", json={"name": "ada"}).json()["name"] == "ada"
+    finally:
+        app.dependency_overrides.clear()
+```
+
+A replacement follows the same rules as any dependency: it may take the
+request, be sync or async, yield for teardown and declare dependencies of its
+own, which can be overridden in turn. Per-request caching follows the original
+`Depends(...)`, so a replacement shared by three dependencies runs once per
+request.
+
+The mapping is read on every request, so an entry set or removed while a
+client is open applies from the next request. That makes a fixture that
+yields one client for a whole module workable, with each test setting the
+overrides it needs. Assigning a mapping replaces every entry, and
+`app.dependency_overrides = {}` clears them.
+
+Overrides belong to the app, not to the routes: a router included in two
+apps can be overridden in one and not the other. They apply however a route
+is reached, so a tool call over MCP sees the same replacement as an HTTP
+request. A replacement's signature is read when it is set, so overriding
+adds no per-request inspection.
+
+Overrides replace dependencies, not `auth=`. To test a protected route, send
+the credentials it expects, or build the app with a different scheme from the
+[settings](configuration.md#settings).
+
 ## Streams and sockets
 
 ```python

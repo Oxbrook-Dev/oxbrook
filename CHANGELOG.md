@@ -7,6 +7,12 @@ release does not; changes that break existing code are listed under
 
 ## Unreleased
 
+- **Added: `app.dependency_overrides`.** `app.dependency_overrides[get_db] =
+  fake_db` makes every `Depends(get_db)` on the app call `fake_db` instead,
+  in handlers and in other dependencies, over HTTP and MCP alike, from the
+  next request. It is how a test swaps a database or a client without
+  rebuilding the app. See the testing guide.
+
 - **Added: `app.mount(prefix, asgi_app)`, and `Router.mount`.** A Django,
   Starlette, FastAPI or any ASGI 3 application is served under a prefix, so a service can move to
   Oxbrook a route at a time with the old application answering the rest; at

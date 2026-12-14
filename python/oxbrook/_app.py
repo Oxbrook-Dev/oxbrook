@@ -9,6 +9,7 @@ from ._auth import UNSET
 from ._blocking import Pool as BlockingPool
 from ._compression import Compression
 from ._cors import CORS, check_origin
+from ._depends import DependencyOverrides
 from ._errors import DEFAULT_HANDLERS, HTTPError
 from ._errors import guard as guard_exceptions
 from ._errors import register as register_handler
@@ -179,6 +180,7 @@ class App:
         self.asgi_mounts: list[AsgiMount] = []
         self._middleware: list[Any] = []
         self._exception_handlers: dict[type, Any] = {}
+        self._overrides = DependencyOverrides()
         if access_log:
             from ._logging import access_middleware
 
@@ -814,6 +816,26 @@ class App:
             return fn
 
         return decorator
+
+    @property
+    def dependency_overrides(self) -> DependencyOverrides:
+        """Replacements for dependencies, mostly for tests.
+
+            app.dependency_overrides[get_db] = fake_db
+
+        Every `Depends(get_db)` on this app's routes then calls `fake_db`,
+        including one declared by another dependency, until the entry is
+        removed. A change applies from the next request, also while a server
+        is running. Assigning a mapping replaces every entry:
+        `app.dependency_overrides = {}` clears them. See the testing guide.
+        """
+        return self._overrides
+
+    @dependency_overrides.setter
+    def dependency_overrides(self, overrides: Any) -> None:
+        # Replaced in one assignment, so a request in flight sees either the
+        # old set or the new one, never a half-cleared mapping.
+        self._overrides._markers = DependencyOverrides(overrides)._markers
 
     def backend(self) -> Any:
         """The shared Redis backend, connected lazily on first use."""

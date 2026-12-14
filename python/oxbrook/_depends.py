@@ -29,6 +29,7 @@ thread offload, by the same rule that makes handlers `async def` only.
 """
 
 import inspect
+from collections.abc import Iterator, MutableMapping
 from contextlib import AsyncExitStack
 from typing import Any
 
@@ -109,6 +110,71 @@ def _plan(marker: Depends, depth: int = 0) -> tuple[dict[str, Depends], bool]:
     return plan
 
 
+class DependencyOverrides(MutableMapping):
+    """Replacements for dependencies, keyed by the dependency they replace.
+
+    `app.dependency_overrides` is one of these:
+
+        app.dependency_overrides[get_db] = fake_db
+        with TestClient(app) as client:
+            ...
+        app.dependency_overrides.clear()
+
+    Every `Depends(get_db)` on the app's routes, in a handler or in another
+    dependency, then calls `fake_db` instead, with the same rules: it may take
+    the request, be sync or async, yield for teardown and declare dependencies
+    of its own, which are overridden in turn. Per-request caching follows the
+    original `Depends(...)`, so a dependency shared by three others still runs
+    once.
+
+    A change applies from the next request, also while a server is running.
+    A replacement's signature is read when it is set, not per request.
+    """
+
+    __slots__ = ("_markers",)
+
+    def __init__(self, overrides: Any = None) -> None:
+        #: original -> a planned Depends wrapping its replacement. Requests
+        #: read this dict, never the wrapper.
+        self._markers: dict[Any, Depends] = {}
+        if overrides is not None:
+            self.update(overrides)
+
+    def __getitem__(self, original: Any) -> Any:
+        return self._markers[original].dependency
+
+    def __setitem__(self, original: Any, replacement: Any) -> None:
+        if isinstance(original, Depends):
+            raise TypeError(
+                "dependency_overrides is keyed by the dependency itself, as in "
+                f"dependency_overrides[{_name(original.dependency)}], not by Depends(...)"
+            )
+        if not callable(original):
+            raise TypeError(
+                f"dependency_overrides needs a callable key, got {type(original).__name__}"
+            )
+        if isinstance(replacement, Depends):
+            replacement = replacement.dependency
+        marker = Depends(replacement)
+        _plan(marker)
+        self._markers[original] = marker
+
+    def __delitem__(self, original: Any) -> None:
+        del self._markers[original]
+
+    def __iter__(self) -> Iterator[Any]:
+        return iter(self._markers)
+
+    def __len__(self) -> int:
+        return len(self._markers)
+
+    def __repr__(self) -> str:
+        pairs = ", ".join(
+            f"{_name(k)}: {_name(v.dependency)}" for k, v in self._markers.items()
+        )
+        return f"DependencyOverrides({{{pairs}}})"
+
+
 def _name(fn: Any) -> str:
     return getattr(fn, "__qualname__", None) or repr(fn)
 
@@ -183,7 +249,12 @@ def _sync_exit(fn: Any, gen: Any) -> Any:
 
 
 async def _resolve(
-    marker: Depends, request: Any, cache: dict, stack: AsyncExitStack, depth: int = 0
+    marker: Depends,
+    request: Any,
+    cache: dict,
+    stack: AsyncExitStack,
+    overrides: dict[Any, Depends] | None,
+    depth: int = 0,
 ) -> Any:
     if depth > 20:
         raise RuntimeError(
@@ -191,17 +262,22 @@ async def _resolve(
             f"certainly a cycle"
         )
 
-    fn = marker.dependency
-    if marker.use_cache and fn in cache:
-        return cache[fn]
+    # Cached under the original, so every Depends(get_db) in one request
+    # shares one replacement value, as they would share the real one.
+    key = marker.dependency
+    if marker.use_cache and key in cache:
+        return cache[key]
 
+    if overrides is not None:
+        marker = overrides.get(key, marker)
+    fn = marker.dependency
     plan = marker._plan
     if plan is None:
         plan = marker._plan = (declared(fn), _wants_request(fn))
     subs, wants_request = plan
     kwargs: dict[str, Any] = {}
     for name, sub in subs.items():
-        kwargs[name] = await _resolve(sub, request, cache, stack, depth + 1)
+        kwargs[name] = await _resolve(sub, request, cache, stack, overrides, depth + 1)
 
     args = (request,) if wants_request else ()
     produced = fn(*args, **kwargs)
@@ -226,7 +302,7 @@ async def _resolve(
         value = produced
 
     if marker.use_cache:
-        cache[fn] = value
+        cache[key] = value
     return value
 
 
@@ -266,10 +342,16 @@ def bind(handler: Any, dependencies: dict[str, Depends]) -> Any:
         # order, each one seeing whatever exception is propagating by then,
         # every one run even if an earlier one raised, and the last exception
         # raised being the one that leaves.
+        # Looked up per request, not captured: a router's routes can serve
+        # more than one app, and a test sets overrides after registering.
+        app = request.app
+        overrides = None if app is None else app.dependency_overrides._markers
         async with AsyncExitStack() as stack:
             cache: dict[Any, Any] = {}
             for name, marker in dependencies.items():
-                params[name] = await _resolve(marker, request, cache, stack)
+                params[name] = await _resolve(
+                    marker, request, cache, stack, overrides or None
+                )
             result = await handler(request, *socket, **params)
             if _TEARDOWN in cache and not socket:
                 _encodes(result)

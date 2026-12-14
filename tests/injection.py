@@ -5,7 +5,7 @@ import json
 import logging
 import sys
 
-from oxbrook import App, Depends, HTTPError, Request, Sessions
+from oxbrook import App, Depends, HTTPError, Request, Router, Sessions
 from oxbrook._logging import JsonFormatter
 from oxbrook.testing import TestClient
 
@@ -325,6 +325,113 @@ def no_cache() -> None:
     check(body["a"] != body["b"], f"use_cache=False still cached: {body}")
 
 
+def overrides() -> None:
+    """app.dependency_overrides swaps a dependency for every route that uses
+    it, from the next request, without reading a signature per request."""
+    events: list[str] = []
+
+    async def config():
+        return {"dsn": "db://real"}
+
+    async def db(cfg=Depends(config)):
+        events.append("real open")
+        yield f"conn:{cfg['dsn']}"
+        events.append("real close")
+
+    def fake_config():
+        events.append("fake config")
+        return {"dsn": "db://fake"}
+
+    async def fake_db(request):
+        events.append("fake open")
+        yield f"fake:{request.header('x-user', 'anon')}"
+        events.append("fake close")
+
+    async def repo(conn=Depends(db)):
+        return f"repo({conn})"
+
+    router = Router()
+
+    @router.get("/q", tool=True)
+    async def q(_: Request, conn=Depends(db), r=Depends(repo)):
+        return {"conn": conn, "repo": r}
+
+    app = App(openapi_url=None, docs_url=None)
+    other = App(openapi_url=None, docs_url=None, mcp_url=None)
+    app.include(router)
+    other.include(router)
+
+    with TestClient(app) as c, TestClient(other) as o:
+        body = c.get("/q").json()
+        check(body["conn"] == "conn:db://real", f"before overriding, got {body}")
+
+        # Set while the server runs: applies from the next request.
+        app.dependency_overrides[config] = fake_config
+        events.clear()
+        body = c.get("/q").json()
+        check(body["conn"] == "conn:db://fake",
+              f"a dependency's own dependency was not overridden: {body}")
+        check(events.count("fake config") == 1,
+              f"an override shared by two dependencies ran {events.count('fake config')} times")
+
+        app.dependency_overrides[db] = fake_db
+        events.clear()
+        body = c.get("/q", headers={"x-user": "ada"}).json()
+        check(body == {"conn": "fake:ada", "repo": "repo(fake:ada)"},
+              f"overriding db gave {body}")
+        check(events == ["fake open", "fake close"],
+              f"the override's teardown, or the cache, misbehaved: {events}")
+
+        result = c.call_tool("q", {}, headers={"x-user": "agent"})
+        check(result == {"conn": "fake:agent", "repo": "repo(fake:agent)"},
+              f"a tool call did not see the override: {result}")
+
+        # Another app serving the same router's routes is untouched.
+        body = o.get("/q").json()
+        check(body["conn"] == "conn:db://real",
+              f"an override on one app leaked into another serving the same router: {body}")
+
+        # A replacement's signature is read when it is set, never per request.
+        import inspect
+
+        read = 0
+        real = inspect.signature
+
+        def counting(*args, **kwargs):
+            nonlocal read
+            read += 1
+            return real(*args, **kwargs)
+
+        inspect.signature = counting
+        try:
+            for _ in range(3):
+                check(c.get("/q").status_code == 200, "/q failed under an override")
+        finally:
+            inspect.signature = real
+        check(read == 0, f"signatures were read {read} times during overridden requests")
+
+        del app.dependency_overrides[db]
+        body = c.get("/q").json()
+        check(body["conn"] == "conn:db://fake", f"removing one override undid the other: {body}")
+
+        app.dependency_overrides = {}
+        body = c.get("/q").json()
+        check(body["conn"] == "conn:db://real", f"assigning {{}} did not clear overrides: {body}")
+        check(len(app.dependency_overrides) == 0, "assigning {} left entries behind")
+
+    for key, value, why in (
+        (Depends(db), fake_db, "a Depends(...) key"),
+        ("db", fake_db, "a string key"),
+        (db, "fake", "a replacement that is not callable"),
+    ):
+        try:
+            app.dependency_overrides[key] = value
+        except TypeError:
+            pass
+        else:
+            failures.append(f"dependency_overrides accepted {why}")
+
+
 def sessions_round_trip() -> None:
     store = Sessions(secret="unit-test-secret", secure=False)
     app = App(openapi_url=None, docs_url=None, mcp_url=None)
@@ -424,6 +531,7 @@ def main() -> None:
         teardown_sees_the_outcome,
         locals_are_per_request,
         no_cache,
+        overrides,
         sessions_round_trip,
         session_signing,
         logging_output,

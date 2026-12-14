@@ -101,6 +101,11 @@ async def admin(_: Request, user = Depends(current_user), perms = Depends(permis
 A dependency can declare dependencies of its own, to any depth, and they
 resolve the same way.
 
+## Replacing a dependency in tests
+
+`app.dependency_overrides[get_db] = fake_db` makes every `Depends(get_db)` on
+the app call `fake_db` instead. See [Testing](testing.md#replacing-dependencies).
+
 ## WebSocket handlers
 
 A WebSocket handler takes dependencies after the request and the socket:
